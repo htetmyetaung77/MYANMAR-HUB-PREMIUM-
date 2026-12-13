@@ -8,22 +8,20 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    # Persistent disks are NOT available on Render's free plan, and this app
-    # stores its SQLite database + payment screenshots on disk.
-    # `starter` is the cheapest paid instance that supports a disk.
-    plan: starter
+    # FREE plan for testing (user chose this on 2026-12-13 to avoid adding a
+    # payment card). No persistent disk on free: the SQLite database and
+    # payment screenshots live in /tmp and are LOST on every restart/deploy.
+    # For production, switch plan back to `starter`, add a disk mounted at
+    # /var/data, and point DATA_DIR/DATABASE_PATH there.
+    plan: free
     region: singapore
     healthCheckPath: /api/health
     autoDeploy: true
-    disk:
-      name: myanmar-ai-hub-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: DATA_DIR
-        value: /var/data
+        value: /tmp/data
       - key: DATABASE_PATH
-        value: /var/data/app.db
+        value: /tmp/data/app.db
       - key: ALLOW_DEV_AUTH
         value: "false"
       - key: SESSION_SECRET
