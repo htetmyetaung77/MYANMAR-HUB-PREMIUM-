@@ -224,6 +224,23 @@ async function main() {
       && c.payload.menu_button.type === 'web_app' && c.payload.menu_button.web_app.url === 'https://myanmar-ai-hub.example.com'));
     check('Startup setMyCommands /start+/help+/feedback', tgCalls.some(c => c.method === 'setMyCommands'
       && c.payload.commands.map(x => x.command).join(',') === 'start,help,feedback'));
+    check('Startup setMyDescription exact text', tgCalls.some(c => c.method === 'setMyDescription'
+      && c.payload.description === [
+        '🇲🇲 MYANMAR AI HUB — မြန်မာ့အကောင်းဆုံး Premium AI App',
+        '',
+        'Facebook Caption, TikTok Script, Product Description, Marketing Strategy, Business Name, Ad Copy, Hashtag, Translator, Customer Reply, Content Ideas — AI Tools ၁၀ မျိုးကို တစ်နေရာတည်းမှာ သုံးနိုင်ပါတယ်။',
+        '',
+        '🎁 နေ့တိုင်း Free Credits',
+        '💰 KBZPay / WavePay / AYA Pay ဖြင့် အလွယ်တကူ ဝယ်ယူနိုင်',
+        '👑 Premium Plans နှင့် Referral Rewards',
+        '',
+        '🚀 /start နှိပ်ပြီး စသုံးလိုက်ပါ!',
+        '',
+        'Creator by HTET MYET AUNG',
+      ].join('\n')));
+    check('Startup setMyShortDescription exact text (<=120 chars)', tgCalls.some(c => c.method === 'setMyShortDescription'
+      && c.payload.short_description === '🇲🇲 AI Tools ၁၀ မျိုး — Caption, Script, Marketing, Translator ကို မြန်မာလို လွယ်ကူစွာ ဖန်တီးနိုင်သော Premium AI App ✨'
+      && c.payload.short_description.length <= 120));
 
     // --- /start webhook: feature buttons + registration ---
     const webhookSecret = crypto.createHmac('sha256', BOT_TOKEN).update('myanmar-ai-hub-webhook').digest('hex');

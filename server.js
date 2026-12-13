@@ -27,8 +27,8 @@ const ENV = {
   adminIds: new Set((process.env.ADMIN_TELEGRAM_IDS || '').split(',').map(s => s.trim()).filter(Boolean)),
   sessionSecret: process.env.SESSION_SECRET || '',
   aiKey: process.env.AI_API_KEY || '',
-  aiBase: (process.env.AI_API_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, ''),
-  aiModel: process.env.AI_MODEL || 'gpt-4o-mini',
+  aiBase: (process.env.AI_API_BASE_URL || 'https://models.github.ai/inference').replace(/\/$/, ''),
+  aiModel: process.env.AI_MODEL || 'openai/gpt-4o-mini',
   databaseUrl: process.env.DATABASE_URL || '',
   allowDevAuth: process.env.ALLOW_DEV_AUTH === 'true',
   webappUrl: process.env.WEBAPP_URL || '',
@@ -1026,6 +1026,20 @@ async function ensureTelegramBotSetup(fetchImpl = fetch) {
       { command: 'help', description: '❓ အကူအညီ / Feature buttons' },
       { command: 'feedback', description: '💬 Feedback ပေးရန် / အဆင်ပြေမပြေ ပြောရန်' },
     ] }],
+    ['setMyDescription', { description: [
+      '🇲🇲 MYANMAR AI HUB — မြန်မာ့အကောင်းဆုံး Premium AI App',
+      '',
+      'Facebook Caption, TikTok Script, Product Description, Marketing Strategy, Business Name, Ad Copy, Hashtag, Translator, Customer Reply, Content Ideas — AI Tools ၁၀ မျိုးကို တစ်နေရာတည်းမှာ သုံးနိုင်ပါတယ်။',
+      '',
+      '🎁 နေ့တိုင်း Free Credits',
+      '💰 KBZPay / WavePay / AYA Pay ဖြင့် အလွယ်တကူ ဝယ်ယူနိုင်',
+      '👑 Premium Plans နှင့် Referral Rewards',
+      '',
+      '🚀 /start နှိပ်ပြီး စသုံးလိုက်ပါ!',
+      '',
+      'Creator by HTET MYET AUNG',
+    ].join('\n') }],
+    ['setMyShortDescription', { short_description: '🇲🇲 AI Tools ၁၀ မျိုး — Caption, Script, Marketing, Translator ကို မြန်မာလို လွယ်ကူစွာ ဖန်တီးနိုင်သော Premium AI App ✨' }],
   ];
   const results = {};
   for (const [method, payload] of calls) {

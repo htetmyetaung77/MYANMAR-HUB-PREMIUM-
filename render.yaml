@@ -22,9 +22,9 @@ services:
       - key: SESSION_SECRET
         generateValue: true
       - key: AI_API_BASE_URL
-        value: https://api.openai.com/v1
+        value: https://models.github.ai/inference
       - key: AI_MODEL
-        value: gpt-4o-mini
+        value: openai/gpt-4o-mini
       # --- filled in by you in the Render dashboard ---
       # DATABASE_URL: connection string of a free Neon Postgres database
       # (https://neon.tech -> create project -> copy the pooled connection string)
