@@ -209,6 +209,8 @@ async function main() {
     const shot = await fetch(`${base}/api/admin/payments/${pay.data.id}/screenshot`, { headers: { Authorization: 'Bearer ' + ta } });
     const shotBytes = Buffer.from(await shot.arrayBuffer());
     check('Payment screenshot served from Postgres', shot.status === 200 && shotBytes.equals(Buffer.from(pngB64, 'base64')));
+    const shotJson = await call(`/api/admin/payments/${pay.data.id}/screenshot?format=json`, { token: ta });
+    check('Payment screenshot data URL for Telegram WebView', shotJson.status === 200 && shotJson.data.dataUrl === 'data:image/png;base64,' + pngB64);
 
     // --- restart persistence: kill the app server, restart against same DB ---
     app.kill();

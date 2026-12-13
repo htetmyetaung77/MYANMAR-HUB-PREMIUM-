@@ -878,15 +878,14 @@ async function openAdmin() {
     });
     sheet.querySelectorAll('[data-shot]').forEach(b => b.onclick = async () => {
       try {
-        const r = await fetch(`/api/admin/payments/${b.dataset.shot}/screenshot`, { headers:{ Authorization:'Bearer ' + state.token } });
-        if (!r.ok) throw new Error('No screenshot');
-        const url = URL.createObjectURL(await r.blob());
-        // Overlay inside the app: window.open after async fetch is often
-        // popup-blocked in Telegram WebView.
+        toast('📸 Loading…');
+        const data = await api(`/api/admin/payments/${b.dataset.shot}/screenshot?format=json`);
+        if (!data.dataUrl) throw new Error('No screenshot');
+        // Overlay with data URL: blob:/window.open are unreliable in Telegram WebView.
         const ov = document.createElement('div');
         ov.className = 'shot-overlay';
-        ov.innerHTML = `<img src="${url}" alt="Payment screenshot"><button class="btn" style="margin-top:14px">${t('close')}</button>`;
-        ov.onclick = () => { ov.remove(); URL.revokeObjectURL(url); };
+        ov.innerHTML = `<img src="${data.dataUrl}" alt="Payment screenshot"><button class="btn" style="margin-top:14px">${t('close')}</button>`;
+        ov.onclick = () => ov.remove();
         document.body.appendChild(ov);
       } catch (e) { toast(e.message, 'err'); }
     });

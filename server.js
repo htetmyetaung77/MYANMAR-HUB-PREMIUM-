@@ -1055,6 +1055,10 @@ async function api(req, res, url) {
       if (shotMatch && method === 'GET') {
         const pr = await one('SELECT screenshot_data, screenshot_mime FROM payment_requests WHERE id=$1', [Number(shotMatch[1])]);
         if (!pr?.screenshot_data) return fail(res, 404, 'No screenshot');
+        // Telegram WebView can fail to render blob: URLs; data URL is reliable.
+        if (url.searchParams.get('format') === 'json') {
+          return send(res, 200, { dataUrl: `data:${pr.screenshot_mime || 'image/jpeg'};base64,${Buffer.from(pr.screenshot_data).toString('base64')}` });
+        }
         res.writeHead(200, { 'Content-Type': pr.screenshot_mime || 'image/jpeg', 'Cache-Control': 'no-store' });
         return res.end(pr.screenshot_data);
       }
