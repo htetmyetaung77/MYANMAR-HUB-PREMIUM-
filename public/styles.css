@@ -143,7 +143,7 @@ p.sub{color:var(--muted);margin:0 0 18px;font-size:14px;line-height:1.6}
 .btn-row{display:flex;gap:10px}.btn-row .btn{flex:1}
 label.fl{display:block;font-size:13px;font-weight:750;color:#c9d1f5;margin:16px 0 8px}
 textarea.ta,input.in,select.in{width:100%;padding:15px;border-radius:16px;background:rgba(3,4,14,.55);
-  border:1px solid var(--border);font-size:15px;line-height:1.6;outline:none;transition:border-color .15s,box-shadow .15s}
+  border:1px solid var(--border);font-size:16px;line-height:1.6;outline:none;transition:border-color .15s,box-shadow .15s}
 textarea.ta{min-height:118px;resize:vertical}
 textarea.ta:focus,input.in:focus,select.in:focus{border-color:#818cf8;box-shadow:0 0 0 4px rgba(99,102,241,.22)}
 .seg{display:flex;background:rgba(3,4,14,.55);border:1px solid var(--border);border-radius:15px;padding:4px;gap:4px}
@@ -308,3 +308,25 @@ textarea.ta:focus,input.in:focus,select.in:focus{border-color:#818cf8;box-shadow
 .fb-item .fb-stars-sm{color:#fbbf24;letter-spacing:1.5px}
 .fb-item .fb-msg{display:block;margin-top:7px;padding:11px 13px;border-radius:13px;line-height:1.7;color:#e6eaff;
   background:rgba(3,4,14,.5);border:1px solid var(--border);white-space:pre-wrap;word-break:break-word}
+
+/* pre-launch QA: small phones, tap targets, screenshot overlay */
+.copy-btn{min-height:44px}
+.toggle::before{content:"";position:absolute;inset:-8px -4px}
+.shot-overlay{position:fixed;inset:0;z-index:70;background:rgba(2,3,10,.92);display:flex;flex-direction:column;
+  align-items:center;justify-content:center;padding:20px}
+.shot-overlay img{max-width:100%;max-height:76dvh;border-radius:16px}
+.shot-overlay .btn{width:auto;padding:14px 34px}
+@media (max-width:380px){
+  .brand-name{font-size:13.5px;letter-spacing:.6px}
+  .brand-sub{display:none}
+  .brand-badge{width:36px;height:36px;border-radius:12px}
+  .credit-pill{padding:8px 10px;font-size:13px}
+  .avatar{width:38px;height:38px}
+  .pay-detail .phone{font-size:19px;letter-spacing:.5px}
+  .hero .name{font-size:22px}
+  .stat .v{font-size:17px}
+  .quick button{font-size:10.5px}
+  .tools-grid{gap:9px}
+  .tool{padding:14px 12px 12px}
+  .feedback-card .fb-stars{display:none}
+}

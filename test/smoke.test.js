@@ -33,10 +33,16 @@ function makeInitData(user, startParam) {
 }
 
 async function main() {
-  // mock OpenAI-compatible provider
+  // mock OpenAI-compatible provider; aiMode 'text-ok' simulates a retired
+  // provider endpoint returning 200 text/plain "OK" instead of JSON
+  let aiMode = 'json';
   const ai = http.createServer((req, res) => {
     let body = ''; req.on('data', c => body += c);
     req.on('end', () => {
+      if (aiMode === 'text-ok') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        return res.end('OK');
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ choices: [{ message: { content: 'စမ်းသပ် AI ရလဒ် ✨' } }] }));
     });
@@ -155,6 +161,15 @@ async function main() {
     check('AI generation + deduction', gen.status === 200 && gen.data.balance === 9, `(balance=${gen.data.balance})`);
     const dup = await call('/api/ai/generate', { method: 'POST', token: t1, body: { toolId: 'fb-caption', input: 'tea shop', language: 'my', idempotencyKey: 'gen-1' } });
     check('Duplicate generation not double-charged', dup.data.balance === 9 && dup.data.duplicate === true);
+    aiMode = 'text-ok';
+    const badAi = await call('/api/ai/generate', { method: 'POST', token: t1, body: { toolId: 'fb-caption', input: 'tea shop', language: 'my', idempotencyKey: 'gen-bad-ai' } });
+    aiMode = 'json';
+    const meBadAi = await call('/api/me', { token: t1 });
+    check('Non-JSON AI response -> friendly error, no deduction, no parse error leaked',
+      badAi.status >= 400 && /unexpected response/i.test(badAi.data.error || '') &&
+      !/not valid JSON|Unexpected token/i.test(badAi.data.error || '') &&
+      meBadAi.data.user.balance === 9,
+      `(status=${badAi.status} error=${badAi.data.error} balance=${meBadAi.data.user.balance})`);
     const premium = await call('/api/ai/generate', { method: 'POST', token: t1, body: { toolId: 'marketing', input: 'x', language: 'en', idempotencyKey: 'gen-2' } });
     check('Premium tool blocked on FREE', premium.status === 403);
 
@@ -392,6 +407,41 @@ async function main() {
       && fbList2.data.feedback.find(f => f.id === fb1.data.id).status === 'read');
     const fbRead404 = await call('/api/admin/feedback/999999/read', { method: 'POST', token: ta, body: {} });
     check('Mark-read unknown feedback 404', fbRead404.status === 404);
+
+    // --- pre-launch QA regressions ---
+    const t2 = user2.data.token;
+    const crossIdem = await call('/api/ai/generate', { method: 'POST', token: t2, body: { toolId: 'fb-caption', input: 'x', language: 'en', idempotencyKey: 'gen-1' } });
+    check('Cross-user idempotency key charged separately (no free generation)',
+      crossIdem.status === 200 && crossIdem.data.duplicate === false && crossIdem.data.balance === 9,
+      `(balance=${crossIdem.data.balance} dup=${crossIdem.data.duplicate})`);
+    const badJson = await fetch(base + '/api/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t1 }, body: '{not json' });
+    check('Invalid JSON body -> 400 (not 500)', badJson.status === 400, `(${badJson.status})`);
+    const fakeShot = await call('/api/payments', { method: 'POST', token: t1, body: { kind: 'credits', itemId: 'credits-100', method: 'kbzpay', transactionId: 'TXNFAKE1', amountMmk: 3000, screenshot: 'data:image/png;base64,' + Buffer.from('not a png').toString('base64') } });
+    check('Disguised screenshot rejected (magic bytes)', fakeShot.status === 400, `(${fakeShot.status})`);
+    const longTxn = await call('/api/payments', { method: 'POST', token: t1, body: { kind: 'credits', itemId: 'credits-100', method: 'kbzpay', transactionId: 'X'.repeat(100), amountMmk: 3000 } });
+    check('Overlong transaction ID rejected', longTxn.status === 400, `(${longTxn.status})`);
+    const allUsers = await call('/api/admin/users', { token: ta });
+    const u2row = allUsers.data.users.find(u => String(u.telegram_id) === '333333');
+    const hugeCredits = await call(`/api/admin/users/${u2row.id}/credits`, { method: 'POST', token: ta, body: { amount: 999999999 } });
+    check('Admin credit amount capped', hugeCredits.status === 400, `(${hugeCredits.status})`);
+    const balBeforeSelfRef = (await call('/api/me', { token: t1 })).data.user.balance;
+    await call('/api/auth/telegram', { method: 'POST', body: { initData: makeInitData({ id: 222222, first_name: 'Htet', username: 'htet' }, ref.data.code) } });
+    const balAfterSelfRef = (await call('/api/me', { token: t1 })).data.user.balance;
+    check('Self-referral gives no reward', balAfterSelfRef === balBeforeSelfRef, `(${balBeforeSelfRef}->${balAfterSelfRef})`);
+    await call(`/api/admin/users/${u2row.id}/ban`, { method: 'POST', token: ta, body: {} });
+    const bannedMe = await call('/api/me', { token: t2 });
+    check('Banned user blocked', bannedMe.status === 403, `(${bannedMe.status})`);
+    await call(`/api/admin/users/${u2row.id}/unban`, { method: 'POST', token: ta, body: {} });
+    const unbannedMe = await call('/api/me', { token: t2 });
+    check('Unbanned user restored', unbannedMe.status === 200, `(${unbannedMe.status})`);
+    const traversal = await fetch(base + '/%2e%2e%2fserver.js');
+    const traversalBody = await traversal.text();
+    check('Static path traversal does not serve server.js', !traversalBody.includes('PAYMENT_METHODS') && traversalBody.includes('MYANMAR AI HUB'));
+    const appJsQa = await (await fetch(base + '/app.js')).text();
+    check('SPA date formatter handles ISO timestamps', appJsQa.includes('isNaN(d)') && !appJsQa.includes("replace(' ','T')+'Z'"));
+    const bc1 = await call('/api/admin/broadcast', { method: 'POST', token: ta, body: { message: 'QA broadcast' } });
+    const bc2 = await call('/api/admin/broadcast', { method: 'POST', token: ta, body: { message: 'QA broadcast again' } });
+    check('Broadcast double-send guard (30s)', (bc1.status === 200 || bc1.status === 429) && bc2.status === 429, `(${bc1.status}/${bc2.status})`);
 
     const stFb = await call('/api/admin/statistics', { token: ta });
     check('Statistics includes feedback summary',

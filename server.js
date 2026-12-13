@@ -27,8 +27,8 @@ const ENV = {
   adminIds: new Set((process.env.ADMIN_TELEGRAM_IDS || '').split(',').map(s => s.trim()).filter(Boolean)),
   sessionSecret: process.env.SESSION_SECRET || '',
   aiKey: process.env.AI_API_KEY || '',
-  aiBase: (process.env.AI_API_BASE_URL || 'https://models.github.ai/inference').replace(/\/$/, ''),
-  aiModel: process.env.AI_MODEL || 'openai/gpt-4o-mini',
+  aiBase: (process.env.AI_API_BASE_URL || 'https://api.cohere.ai/compatibility/v1').replace(/\/$/, ''),
+  aiModel: process.env.AI_MODEL || 'command-a-03-2025',
   databaseUrl: process.env.DATABASE_URL || '',
   allowDevAuth: process.env.ALLOW_DEV_AUTH === 'true',
   webappUrl: process.env.WEBAPP_URL || '',
@@ -262,8 +262,15 @@ async function ensureDb() {
 }
 async function getSetting(k, d, client) {
   if (!pool) return d;
-  const r = await one('SELECT value FROM admin_settings WHERE key=$1', [k], client);
-  return r ? r.value : d;
+  try {
+    const r = await one('SELECT value FROM admin_settings WHERE key=$1', [k], client);
+    return r ? r.value : d;
+  } catch { return d; } // e.g. /api/config before schema is ready
+}
+// Settings are admin-editable text; never let a bad value become NaN/negative.
+async function numSetting(k, d, client) {
+  const n = Math.trunc(Number(await getSetting(k, String(d), client)));
+  return Number.isFinite(n) && n >= 0 ? n : d;
 }
 const setSetting = (k, v, client) => query(
   'INSERT INTO admin_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value',
@@ -271,7 +278,7 @@ const setSetting = (k, v, client) => query(
 async function getTools(client) {
   try {
     const stored = JSON.parse(await getSetting('ai_tools', '[]', client));
-    return TOOLS.map(t => { const s = stored.find(x => x.id === t.id) || {}; return { ...t, enabled: s.enabled !== false, cost: Number(s.cost ?? t.cost), premium: s.premium ?? t.premium }; });
+    return TOOLS.map(t => { const s = stored.find(x => x.id === t.id) || {}; const cost = Math.trunc(Number(s.cost ?? t.cost)); return { ...t, enabled: s.enabled !== false, cost: Number.isFinite(cost) ? Math.min(100, Math.max(0, cost)) : t.cost, premium: Boolean(s.premium ?? t.premium) }; });
   } catch { return TOOLS.map(t => ({ ...t, enabled: true })); }
 }
 async function log(userId, action, details, client) {
@@ -306,7 +313,7 @@ async function currentPlan(userId, client) {
   const r = await one(`SELECT p.* FROM subscriptions s JOIN plans p ON p.id=s.plan_id
     WHERE s.user_id=$1 AND s.status='active' AND (s.expires_at IS NULL OR s.expires_at > now())
     ORDER BY s.id DESC LIMIT 1`, [userId], client);
-  return r || one("SELECT * FROM plans WHERE id='free'", [], client);
+  return r || (await one("SELECT * FROM plans WHERE id='free'", [], client)) || { id: 'free', name: 'FREE', price_mmk: 0, credits: 0, duration_days: 30, features: '[]' };
 }
 
 // ---------- auth ----------
@@ -343,6 +350,22 @@ function verifySession(token) {
   try { const d = JSON.parse(Buffer.from(payload, 'base64url').toString()); return d.exp > Date.now() ? d.uid : null; } catch { return null; }
 }
 async function upsertUser(tg, startParam) {
+  // Telegram profile fields are user-controlled: bound lengths, https photo only.
+  tg = { ...tg,
+    username: tg.username ? String(tg.username).slice(0, 64) : null,
+    first_name: tg.first_name ? String(tg.first_name).slice(0, 128) : null,
+    last_name: tg.last_name ? String(tg.last_name).slice(0, 128) : null,
+    photo_url: /^https:\/\//i.test(tg.photo_url || '') ? String(tg.photo_url).slice(0, 512) : null };
+  try {
+    return await upsertUserTx(tg, startParam);
+  } catch (e) {
+    // Concurrent first logins (e.g. /start + app open) can race the INSERT;
+    // the loser retries and finds the row the winner created.
+    if (e.code === '23505') return upsertUserTx(tg, startParam);
+    throw e;
+  }
+}
+async function upsertUserTx(tg, startParam) {
   return tx(async client => {
     let user = await one('SELECT * FROM users WHERE telegram_id=$1', [String(tg.id)], client);
     const isNew = !user;
@@ -353,12 +376,12 @@ async function upsertUser(tg, startParam) {
         [String(tg.id), tg.username || null, tg.first_name || null, tg.last_name || null, tg.photo_url || null, code], client);
       await query("INSERT INTO user_profiles(user_id,language) VALUES($1,'my')", [user.id], client);
       await query("INSERT INTO subscriptions(user_id,plan_id,expires_at) VALUES($1,'free',now() + interval '30 days')", [user.id], client);
-      await adjustCredits(client, user.id, Number(await getSetting('welcome_credits', '10', client)), 'welcome', 'Welcome credits', `welcome:${user.id}`);
+      await adjustCredits(client, user.id, await numSetting('welcome_credits', 10, client), 'welcome', 'Welcome credits', `welcome:${user.id}`);
       // referral: start_param is the referrer's referral_code
       if (startParam) {
         const referrer = await one('SELECT * FROM users WHERE referral_code=$1', [startParam], client);
         if (referrer && referrer.id !== user.id && !referrer.is_banned) {
-          const reward = Number(await getSetting('referral_reward_credits', '20', client));
+          const reward = await numSetting('referral_reward_credits', 20, client);
           const ref = await one(
             'INSERT INTO referrals(referrer_user_id,referred_user_id) VALUES($1,$2) ON CONFLICT(referred_user_id) DO NOTHING RETURNING id',
             [referrer.id, user.id], client);
@@ -443,7 +466,7 @@ async function handleTelegramWebhook(req, res) {
     const msg = update.message || update.edited_message;
     const text = String(msg?.text || '').trim();
     const m = text.match(/^\/(start|help|feedback)(?:@\w+)?(?:\s+(\S+))?/i);
-    if (!msg || !msg.from || !msg.chat || !m) return send(res, 200, { ok: true }); // ignore other updates
+    if (!msg || !msg.from || msg.from.is_bot || !msg.chat || !m) return send(res, 200, { ok: true }); // ignore other updates
     await ensureDb();
     const startParam = m[2] && m[2].startsWith('ref_') ? m[2] : '';
     const user = await upsertUser(msg.from, startParam);
@@ -525,24 +548,36 @@ function notifyAdminsOfFeedback(user, fb) {
 
 // ---------- http helpers ----------
 function send(res, status, body) {
-  const data = JSON.stringify(body);
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(data);
+  if (res.destroyed || res.writableEnded) return;
+  try {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(body));
+  } catch { /* client already gone */ }
 }
 const fail = (res, status, message, code) => send(res, status, { error: message, code: code || undefined });
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
-    req.on('data', c => { size += c.length; if (size > 7 * 1024 * 1024) { reject(new Error('Body too large')); req.destroy(); } else chunks.push(c); });
-    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}); } catch { reject(new Error('Invalid JSON')); } });
+    req.on('data', c => { size += c.length; if (size > 7 * 1024 * 1024) { const e = new Error('Request body too large (max 7MB). Screenshot must be under 5MB.'); e.status = 413; reject(e); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}); } catch { const e = new Error('Invalid JSON in request body'); e.status = 400; reject(e); } });
     req.on('error', reject);
   });
 }
 const rateBuckets = new Map();
 function rateLimit(key, limit, windowMs) {
   const now = Date.now(); const arr = (rateBuckets.get(key) || []).filter(t => now - t < windowMs);
-  if (arr.length >= limit) return false;
-  arr.push(now); rateBuckets.set(key, arr); return true;
+  if (arr.length >= limit) { rateBuckets.set(key, arr); return false; }
+  arr.push(now); rateBuckets.set(key, arr);
+  if (rateBuckets.size > 5000) { // prune stale buckets so memory stays bounded
+    for (const [k, v] of rateBuckets) if (!v.length || now - v[v.length - 1] > 3600000) rateBuckets.delete(k);
+  }
+  return true;
+}
+// Behind Render's proxy every user shares one socket IP; use the first
+// X-Forwarded-For hop for rate-limit keys (spoofing only weakens own limit).
+function clientIp(req) {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return xff || req.socket.remoteAddress || 'unknown';
 }
 async function requireUser(req, res) {
   const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
@@ -564,9 +599,11 @@ async function requireAdmin(req, res) {
 async function callAI(tool, input, language) {
   if (!ENV.aiKey) { const e = new Error('AI is not configured yet. Admin: set AI_API_KEY (and AI_MODEL) in server environment variables.'); e.code = 'SETUP_REQUIRED'; throw e; }
   const langName = language === 'en' ? 'English' : 'Myanmar (Burmese Unicode)';
-  const r = await fetch(`${ENV.aiBase}/chat/completions`, {
+  let r;
+  try {
+    r = await fetch(`${ENV.aiBase}/chat/completions`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ENV.aiKey}` },
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${ENV.aiKey}` },
     body: JSON.stringify({
       model: ENV.aiModel, temperature: 0.8,
       messages: [
@@ -574,12 +611,24 @@ async function callAI(tool, input, language) {
         { role: 'user', content: `${tool.prompt}\n\nUser input:\n${input}` },
       ],
     }),
-    signal: AbortSignal.timeout(60000),
-  });
-  if (!r.ok) throw new Error(`AI provider error (${r.status}). Please try again.`);
-  const data = await r.json();
-  const text = data.choices?.[0]?.message?.content?.trim();
-  if (!text) throw new Error('AI returned an empty result. No credits were deducted.');
+      signal: AbortSignal.timeout(60000),
+    });
+  } catch {
+    const e = new Error('AI provider is unreachable right now. No credits were deducted. Please try again in a moment.');
+    e.status = 502; e.expose = true; throw e;
+  }
+  const raw = await r.text().catch(() => '');
+  let data = null;
+  try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+  if (!r.ok) {
+    const detail = data?.error?.message || data?.message || '';
+    { const e = new Error(`AI provider error (${r.status})${detail ? ': ' + String(detail).slice(0, 200) : ''}. No credits were deducted. Please try again.`); e.status = 502; e.expose = true; throw e; }
+  }
+  if (!data || !Array.isArray(data.choices)) {
+    { const e = new Error('AI provider returned an unexpected response. No credits were deducted. Please try again.'); e.status = 502; e.expose = true; throw e; }
+  }
+  const text = data.choices[0]?.message?.content?.trim();
+  if (!text) { const e = new Error('AI returned an empty result. No credits were deducted.'); e.status = 502; e.expose = true; throw e; }
   return text;
 }
 
@@ -595,7 +644,7 @@ async function api(req, res, url) {
         if (!dbReady) await initDb();
         return send(res, dbReady ? 200 : 503, dbReady ? { ok: true } : { ok: false, error: 'Database schema not ready yet' });
       } catch (e) {
-        return send(res, 503, { ok: false, error: 'Database unreachable: ' + e.message });
+        console.error('Health DB check failed:', e.message); return send(res, 503, { ok: false, error: 'Database unreachable' });
       }
     }
     if (p === '/api/config' && method === 'GET') {
@@ -604,20 +653,20 @@ async function api(req, res, url) {
         aiConfigured: Boolean(ENV.aiKey), telegramConfigured: Boolean(ENV.botToken),
         databaseConfigured: Boolean(ENV.databaseUrl),
         paymentMethods: PAYMENT_METHODS, creator: CREATOR, appVersion: APP_VERSION,
-        dailyFreeCredits: Number(await getSetting('daily_free_credits', '5')),
-        referralRewardCredits: Number(await getSetting('referral_reward_credits', '20')),
+        dailyFreeCredits: await numSetting('daily_free_credits', 5),
+        referralRewardCredits: await numSetting('referral_reward_credits', 20),
       });
     }
     if (p === '/api/telegram/webhook' && method === 'POST') return handleTelegramWebhook(req, res);
     await ensureDb();
     if (p === '/api/auth/telegram' && method === 'POST') {
-      if (!rateLimit('auth:' + req.socket.remoteAddress, 30, 60000)) return fail(res, 429, 'Too many attempts');
+      if (!rateLimit('auth:' + clientIp(req), 60, 60000)) return fail(res, 429, 'Too many attempts');
       const body = await readBody(req);
-      let tg, startParam = body.startParam || '';
+      let tg, startParam = String(body.startParam || '').slice(0, 64);
       if (body.initData) {
         const v = verifyTelegramInitData(body.initData);
         tg = v.user; startParam = v.startParam || startParam;
-      } else if (ENV.allowDevAuth && body.devUser?.id) {
+      } else if (ENV.allowDevAuth && body.devUser?.id && /^\d{1,20}$/.test(String(body.devUser.id))) {
         tg = body.devUser; // local browser testing only; disabled unless ALLOW_DEV_AUTH=true
       } else if (!ENV.botToken) {
         return fail(res, 503, 'Telegram is not configured yet. Admin: set BOT_TOKEN in server environment variables.', 'SETUP_REQUIRED');
@@ -656,20 +705,34 @@ async function api(req, res, url) {
       if (!input) return fail(res, 400, 'Please enter some input first.');
       const language = body.language === 'en' ? 'en' : 'my';
       const idem = String(body.idempotencyKey || crypto.randomUUID()).slice(0, 100);
-      const existing = await one('SELECT * FROM ai_generations WHERE idempotency_key=$1 AND user_id=$2', [idem, user.id]);
+      // Scope the stored key per user: the column is globally UNIQUE, and
+      // one user reusing another's key must not block or free-ride them.
+      // Legacy rows used the raw key, so check both forms.
+      const dbIdem = `${user.id}:${idem}`;
+      const existing = await one('SELECT * FROM ai_generations WHERE idempotency_key IN ($1,$2) AND user_id=$3', [idem, dbIdem, user.id]);
       if (existing) return send(res, 200, { output: existing.output, balance: await getBalance(user.id), creditsUsed: existing.credits_used, duplicate: true });
       if (tool.premium && (await currentPlan(user.id)).id === 'free') return fail(res, 403, 'This is a premium tool. Upgrade to BASIC or PRO to use it.', 'PREMIUM_REQUIRED');
       if (await getBalance(user.id) < tool.cost) return fail(res, 402, 'Not enough credits. Claim daily credits or top up in Wallet.', 'INSUFFICIENT_CREDITS');
       const output = await callAI(tool, input, language); // throws before any deduction on failure/setup
-      const result = await tx(async client => {
-        const again = await one('SELECT * FROM ai_generations WHERE idempotency_key=$1', [idem], client);
+      let result;
+      try {
+        result = await tx(async client => {
+        const again = await one('SELECT * FROM ai_generations WHERE idempotency_key IN ($1,$2) AND user_id=$3', [idem, dbIdem, user.id], client);
         if (again) return { balance: await getBalance(user.id, client), duplicate: true };
-        const adj = await adjustCredits(client, user.id, -tool.cost, 'ai_generation', tool.id, `gen:${idem}`);
+        const adj = await adjustCredits(client, user.id, -tool.cost, 'ai_generation', tool.id, `gen:${user.id}:${idem}`);
         await query('INSERT INTO ai_generations(user_id,tool_id,language,input,output,credits_used,saved,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
-          [user.id, tool.id, language, input, output, tool.cost, body.save === false ? 0 : 1, idem], client);
+          [user.id, tool.id, language, input, output, tool.cost, body.save === false ? 0 : 1, dbIdem], client);
         await log(user.id, 'ai_generation', { tool: tool.id, cost: tool.cost }, client);
         return { balance: adj.balance, duplicate: false };
-      });
+        });
+      } catch (e) {
+        // Concurrent duplicate submit: unique idempotency key rolled the
+        // loser back (no double charge); report it as a duplicate.
+        if (e.code !== '23505') throw e;
+        const existing2 = await one('SELECT * FROM ai_generations WHERE idempotency_key IN ($1,$2) AND user_id=$3', [idem, dbIdem, user.id]);
+        if (!existing2) throw e;
+        return send(res, 200, { output: existing2.output, balance: await getBalance(user.id), creditsUsed: existing2.credits_used, duplicate: true });
+      }
       return send(res, 200, { output, balance: result.balance, creditsUsed: tool.cost, duplicate: result.duplicate });
     }
     if (p === '/api/history' && method === 'GET') {
@@ -683,15 +746,16 @@ async function api(req, res, url) {
         balance: await getBalance(user.id), plan: (await publicUser(user)).plan,
         transactions: await query('SELECT * FROM credit_transactions WHERE user_id=$1 ORDER BY id DESC LIMIT 50', [user.id]),
         payments: await query('SELECT id,kind,item_id,method,transaction_id,amount_mmk,status,created_at FROM payment_requests WHERE user_id=$1 ORDER BY id DESC LIMIT 20', [user.id]),
-        plans: (await query('SELECT * FROM plans WHERE is_active=1 ORDER BY price_mmk')).map(x => ({ ...x, features: JSON.parse(x.features || '[]') })),
+        plans: (await query('SELECT * FROM plans WHERE is_active=1 ORDER BY price_mmk')).map(x => { let f = []; try { f = JSON.parse(x.features || '[]'); } catch {} return { ...x, features: Array.isArray(f) ? f : [] }; }),
         packages: await query('SELECT * FROM credit_packages WHERE is_active=1 ORDER BY price_mmk'),
         paymentMethods: PAYMENT_METHODS,
-        dailyFreeCredits: Number(await getSetting('daily_free_credits', '5')),
+        dailyFreeCredits: await numSetting('daily_free_credits', 5),
       });
     }
     if (p === '/api/wallet/daily-claim' && method === 'POST') {
       const user = await requireUser(req, res); if (!user) return;
-      const amount = Number(await getSetting('daily_free_credits', '5'));
+      const amount = await numSetting('daily_free_credits', 5);
+      if (amount <= 0) return fail(res, 400, 'Daily free credits are currently disabled.');
       const key = `daily:${user.id}:${new Date().toISOString().slice(0, 10)}`;
       const r = await tx(client => adjustCredits(client, user.id, amount, 'daily_free', 'Daily free credits', key));
       if (r.duplicate) return fail(res, 409, 'Daily credits already claimed today. Come back tomorrow.');
@@ -700,6 +764,7 @@ async function api(req, res, url) {
     }
     if (p === '/api/payments' && method === 'POST') {
       const user = await requireUser(req, res); if (!user) return;
+      if (!rateLimit('pay:' + user.id, 10, 3600000)) return fail(res, 429, 'Too many payment submissions. Please wait and contact admin if needed.');
       const body = await readBody(req);
       const { kind, itemId, method: payMethod, transactionId, amountMmk, screenshot } = body;
       if (!['plan', 'credits'].includes(kind)) return fail(res, 400, 'Invalid purchase type');
@@ -710,15 +775,22 @@ async function api(req, res, url) {
       if (kind === 'plan' && item.id === 'free') return fail(res, 400, 'FREE plan does not need payment');
       if (!PAYMENT_METHODS.some(m => m.id === payMethod)) return fail(res, 400, 'Choose KBZPay, WavePay or AYA Pay');
       const txn = String(transactionId || '').trim();
-      if (txn.length < 4) return fail(res, 400, 'Enter the transaction ID from your payment app');
+      if (txn.length < 4 || txn.length > 64) return fail(res, 400, 'Enter the transaction ID from your payment app (4-64 characters)');
       const amount = Number(amountMmk);
-      if (!Number.isFinite(amount) || amount <= 0) return fail(res, 400, 'Enter the amount you transferred');
+      if (!Number.isFinite(amount) || amount <= 0 || amount > 10000000) return fail(res, 400, 'Enter the amount you transferred');
       let screenshotData = null, screenshotMime = null;
       if (screenshot) {
         const m = String(screenshot).match(/^data:image\/(png|jpe?g|webp);base64,(.+)$/);
         if (!m) return fail(res, 400, 'Screenshot must be a PNG, JPG or WebP image');
         screenshotData = Buffer.from(m[2], 'base64');
         if (screenshotData.length > 5 * 1024 * 1024) return fail(res, 400, 'Screenshot is too large (max 5MB)');
+        // Verify magic bytes match the declared type (no disguised files).
+        const magicOk = m[1] === 'png'
+          ? screenshotData.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+          : m[1] === 'webp'
+            ? screenshotData.subarray(0, 4).toString() === 'RIFF' && screenshotData.subarray(8, 12).toString() === 'WEBP'
+            : screenshotData[0] === 0xff && screenshotData[1] === 0xd8;
+        if (!magicOk) return fail(res, 400, 'Screenshot must be a real PNG, JPG or WebP image');
         screenshotMime = m[1] === 'png' ? 'image/png' : m[1] === 'webp' ? 'image/webp' : 'image/jpeg';
       }
       try {
@@ -740,7 +812,7 @@ async function api(req, res, url) {
       const history = await query(`SELECT r.created_at, u.first_name, u.username, rr.credits FROM referrals r
         JOIN users u ON u.id=r.referred_user_id LEFT JOIN referral_rewards rr ON rr.referral_id=r.id
         WHERE r.referrer_user_id=$1 ORDER BY r.id DESC LIMIT 50`, [user.id]);
-      return send(res, 200, { link, code: user.referral_code, totalInvited: stats.total, successful: stats.total, earnedCredits: earned.c, rewardPerReferral: Number(await getSetting('referral_reward_credits', '20')), history, botConfigured: Boolean(ENV.botUsername) });
+      return send(res, 200, { link, code: user.referral_code, totalInvited: stats.total, successful: stats.total, earnedCredits: earned.c, rewardPerReferral: await numSetting('referral_reward_credits', 20), history, botConfigured: Boolean(ENV.botUsername) });
     }
 
     if (p === '/api/feedback' && method === 'POST') {
@@ -762,6 +834,7 @@ async function api(req, res, url) {
       if (rating === null && !message) {
         return fail(res, 400, '⭐ Rating တစ်ခုခု ရွေးပါ (သို့) စာသား ရိုက်ထည့်ပါ။ Please choose a star rating or write a message.');
       }
+      if (!rateLimit('fb:' + user.id, 10, 60000)) return fail(res, 429, 'ခဏစောင့်ပြီးမှ ထပ်ပို့ပါ။ Please wait a moment before sending more feedback.');
       const today = await one("SELECT COUNT(*)::int c FROM feedback WHERE user_id=$1 AND created_at::date = CURRENT_DATE", [user.id]);
       if (today.c >= 5) {
         return fail(res, 429, 'ဒီနေ့အတွက် Feedback ၅ ကြိမ် ပြည့်သွားပါပြီ။ မနက်ဖြန် ထပ်ပို့နိုင်ပါတယ်။ Daily feedback limit reached (5 per day). Please try again tomorrow.');
@@ -787,7 +860,7 @@ async function api(req, res, url) {
           pendingPayments: await oneCount("SELECT COUNT(*)::int c FROM payment_requests WHERE status='pending'"),
           broadcastRecipients: await oneCount("SELECT COUNT(*)::int c FROM users WHERE is_banned=0 AND telegram_id <> ''"),
           approvedRevenueMmk: await oneCount("SELECT COALESCE(SUM(amount_mmk),0)::int c FROM payment_requests WHERE status='approved'"),
-          settings: { dailyFreeCredits: Number(await getSetting('daily_free_credits', '5')), referralRewardCredits: Number(await getSetting('referral_reward_credits', '20')), welcomeCredits: Number(await getSetting('welcome_credits', '10')) },
+          settings: { dailyFreeCredits: await numSetting('daily_free_credits', 5), referralRewardCredits: await numSetting('referral_reward_credits', 20), welcomeCredits: Number(await getSetting('welcome_credits', '10')) },
           plans: await query('SELECT * FROM plans ORDER BY price_mmk'),
           packages: await query('SELECT * FROM credit_packages ORDER BY price_mmk'),
           tools: (await getTools()).map(({ prompt, ...t }) => t),
@@ -846,6 +919,7 @@ async function api(req, res, url) {
         const message = String(body.message || '').trim();
         if (!message) return fail(res, 400, 'Broadcast message is empty. စာသားရိုက်ထည့်ပါ။');
         if (message.length > 4000) return fail(res, 400, 'Broadcast message is too long (max 4000 characters).');
+        if (!rateLimit('broadcast:' + admin.id, 1, 30000)) return fail(res, 429, 'Broadcast တစ်ခု ပို့ပြီးခါစပါ။ Double-send မဖြစ်အောင် ၃၀ စက္ကန့် စောင့်ပါ။');
         const recipients = await query("SELECT telegram_id FROM users WHERE is_banned=0 AND telegram_id <> '' ORDER BY id");
         let sent = 0, failed = 0;
         const BATCH = 20;
@@ -893,14 +967,16 @@ async function api(req, res, url) {
           if (!pr) { const e = new Error('Payment not found'); e.status = 404; throw e; }
           if (pr.status !== 'pending') { const e = new Error(`Already ${pr.status}`); e.status = 409; throw e; }
           await query("UPDATE payment_requests SET status=$1, admin_note=$2, reviewed_by=$3, reviewed_at=now() WHERE id=$4",
-            [action === 'approve' ? 'approved' : 'rejected', body.note || null, String(admin.telegram_id), id], client);
+            [action === 'approve' ? 'approved' : 'rejected', body.note ? String(body.note).slice(0, 500) : null, String(admin.telegram_id), id], client);
           let balance = await getBalance(pr.user_id, client);
           if (action === 'approve') {
             if (pr.kind === 'credits') {
               const pkg = await one('SELECT * FROM credit_packages WHERE id=$1', [pr.item_id], client);
+              if (!pkg) { const e = new Error('Credit package no longer exists'); e.status = 409; throw e; }
               balance = (await adjustCredits(client, pr.user_id, pkg.credits, 'purchase', `Payment #${id} ${pkg.name}`, `payment:${id}`)).balance;
             } else {
               const plan = await one('SELECT * FROM plans WHERE id=$1', [pr.item_id], client);
+              if (!plan) { const e = new Error('Plan no longer exists'); e.status = 409; throw e; }
               await query("UPDATE subscriptions SET status='replaced' WHERE user_id=$1 AND status='active'", [pr.user_id], client);
               await query("INSERT INTO subscriptions(user_id,plan_id,expires_at) VALUES($1,$2,now() + make_interval(days => $3))", [pr.user_id, plan.id, plan.duration_days], client);
               balance = (await adjustCredits(client, pr.user_id, plan.credits, 'subscription', `Payment #${id} ${plan.name} plan`, `payment:${id}`)).balance;
@@ -926,8 +1002,8 @@ async function api(req, res, url) {
         if (!target) return fail(res, 404, 'User not found');
         if (action === 'credits') {
           const amount = Math.trunc(Number(body.amount));
-          if (!amount) return fail(res, 400, 'Enter a non-zero credit amount');
-          const r = await tx(client => adjustCredits(client, targetId, amount, 'admin_adjust', body.reason || 'Admin adjustment'));
+          if (!amount || Math.abs(amount) > 1000000) return fail(res, 400, 'Enter a non-zero credit amount (max 1,000,000)');
+          const r = await tx(client => adjustCredits(client, targetId, amount, 'admin_adjust', String(body.reason || 'Admin adjustment').slice(0, 500)));
           await log(admin.id, 'admin_credit_adjust', { targetId, amount });
           return send(res, 200, { balance: r.balance });
         }
@@ -950,19 +1026,19 @@ async function api(req, res, url) {
       if (p === '/api/admin/settings' && method === 'POST') {
         const body = await readBody(req);
         await tx(async client => {
-          if (body.dailyFreeCredits !== undefined) await setSetting('daily_free_credits', Math.max(0, Math.trunc(Number(body.dailyFreeCredits)) || 0), client);
-          if (body.referralRewardCredits !== undefined) await setSetting('referral_reward_credits', Math.max(0, Math.trunc(Number(body.referralRewardCredits)) || 0), client);
-          if (body.welcomeCredits !== undefined) await setSetting('welcome_credits', Math.max(0, Math.trunc(Number(body.welcomeCredits)) || 0), client);
+          if (body.dailyFreeCredits !== undefined) await setSetting('daily_free_credits', Math.min(100000, Math.max(0, Math.trunc(Number(body.dailyFreeCredits)) || 0)), client);
+          if (body.referralRewardCredits !== undefined) await setSetting('referral_reward_credits', Math.min(100000, Math.max(0, Math.trunc(Number(body.referralRewardCredits)) || 0)), client);
+          if (body.welcomeCredits !== undefined) await setSetting('welcome_credits', Math.min(100000, Math.max(0, Math.trunc(Number(body.welcomeCredits)) || 0)), client);
           if (Array.isArray(body.plans)) for (const pl of body.plans) {
             await query('UPDATE plans SET price_mmk=$1, credits=$2, duration_days=$3 WHERE id=$4',
-              [Math.max(0, Math.trunc(Number(pl.price_mmk)) || 0), Math.max(0, Math.trunc(Number(pl.credits)) || 0), Math.max(1, Math.trunc(Number(pl.duration_days)) || 30), pl.id], client);
+              [Math.min(10000000, Math.max(0, Math.trunc(Number(pl.price_mmk)) || 0)), Math.min(1000000, Math.max(0, Math.trunc(Number(pl.credits)) || 0)), Math.min(3650, Math.max(1, Math.trunc(Number(pl.duration_days)) || 30)), pl.id], client);
           }
           if (Array.isArray(body.packages)) for (const pk of body.packages) {
             await query('UPDATE credit_packages SET price_mmk=$1, credits=$2 WHERE id=$3',
-              [Math.max(0, Math.trunc(Number(pk.price_mmk)) || 0), Math.max(0, Math.trunc(Number(pk.credits)) || 0), pk.id], client);
+              [Math.min(10000000, Math.max(0, Math.trunc(Number(pk.price_mmk)) || 0)), Math.min(1000000, Math.max(0, Math.trunc(Number(pk.credits)) || 0)), pk.id], client);
           }
           if (Array.isArray(body.tools)) {
-            const clean = (await getTools(client)).map(t => { const s = body.tools.find(x => x.id === t.id) || {}; const { prompt, ...rest } = t; return { ...rest, enabled: s.enabled !== false, cost: Math.max(0, Math.trunc(Number(s.cost ?? t.cost)) || 0), premium: Boolean(s.premium ?? t.premium) }; });
+            const clean = (await getTools(client)).map(t => { const s = body.tools.find(x => x.id === t.id) || {}; const { prompt, ...rest } = t; return { ...rest, enabled: s.enabled !== false, cost: Math.min(100, Math.max(0, Math.trunc(Number(s.cost ?? t.cost)) || 0)), premium: Boolean(s.premium ?? t.premium) }; });
             await setSetting('ai_tools', JSON.stringify(clean), client);
           }
         });
@@ -990,7 +1066,11 @@ async function api(req, res, url) {
     if (/initData|signature|Missing hash|No Telegram user/.test(e.message || '')) return fail(res, 401, 'Telegram verification failed. Reopen the app inside Telegram.');
     if (e.code === 'INSUFFICIENT_CREDITS') return fail(res, 402, 'Not enough credits.', e.code);
     if (!e.status || e.status >= 500) console.error(e);
-    return fail(res, e.status || 500, e.message || 'Server error');
+    // Never leak internals (DB/driver messages) to public users.
+    const status = e.status || 500;
+    return fail(res, status, status >= 500 && !e.expose
+      ? 'Something went wrong on the server. Please try again in a moment.'
+      : (e.message || 'Server error'));
   }
 }
 
@@ -999,14 +1079,23 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=u
 const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  const url = new URL(req.url, 'http://localhost');
-  if (url.pathname.startsWith('/api/')) return api(req, res, url);
-  let file = path.join(ROOT, 'public', url.pathname === '/' ? 'index.html' : url.pathname);
-  if (!file.startsWith(path.join(ROOT, 'public')) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
-    file = path.join(ROOT, 'public', 'index.html');
+  let url;
+  try { url = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400); return res.end('Bad request'); }
+  if (url.pathname.startsWith('/api/')) {
+    return api(req, res, url).catch(e => { console.error('API crash:', e); send(res, 500, { error: 'Something went wrong on the server. Please try again in a moment.' }); });
   }
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-  res.end(fs.readFileSync(file));
+  const publicDir = path.join(ROOT, 'public');
+  let pathname = url.pathname;
+  try { pathname = decodeURIComponent(pathname); } catch { /* keep raw */ }
+  let file = path.join(publicDir, pathname === '/' ? 'index.html' : pathname);
+  if (!(file === publicDir || file.startsWith(publicDir + path.sep)) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    file = path.join(publicDir, 'index.html');
+  }
+  try {
+    const data = fs.readFileSync(file);
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.end(data);
+  } catch { res.writeHead(404); res.end('Not found'); }
 });
 // ---------- Telegram bot self-setup ----------
 // The server already holds BOT_TOKEN (Render env), so on startup it

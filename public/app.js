@@ -88,7 +88,11 @@ const TOOL_COLORS = [
   ['#06b6d4','#2563eb','rgba(6,182,212,.42)'],['#8b5cf6','#6d28d9','rgba(139,92,246,.45)'],
   ['#22c55e','#15803d','rgba(34,197,94,.4)'],['#a855f7','#db2777','rgba(168,85,247,.45)'],
 ];
-const state = { config:null, token:localStorage.getItem('mah_token')||'', user:null, view:'home',
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+const state = { config:null, token:store.get('mah_token')||'', user:null, view:'home',
   tools:[], me:null, wallet:null, referral:null, history:null, pendingScroll:null, pendingFeedback:false };
 // Deep links from bot feature buttons: ?view=tools|wallet|plans|referral|profile|feedback
 // (also honored via Telegram start_param / ?startapp=). Referral codes
@@ -104,7 +108,12 @@ function initialView() {
 }
 const t = k => (I18N[state.user?.language || 'my'] || I18N.my)[k] || k;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const fmtDate = s => { try { return new Date(s.replace(' ','T')+'Z').toLocaleString(); } catch { return s; } };
+const fmtDate = s => {
+  if (!s) return '';
+  const d = new Date(String(s).includes('T') ? s : String(s).replace(' ', 'T') + 'Z');
+  return isNaN(d) ? String(s) : d.toLocaleString();
+};
+const safePhoto = u => (/^https:\/\//i.test(u || '') ? u : '');
 const $ = sel => document.querySelector(sel);
 
 function toast(msg, kind='') {
@@ -113,17 +122,37 @@ function toast(msg, kind='') {
   setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .35s'; setTimeout(() => el.remove(), 380); }, 3600);
 }
 async function api(path, opts = {}) {
-  const r = await fetch(path, { method: opts.method || 'GET',
-    headers: { 'Content-Type':'application/json', ...(state.token ? { Authorization:'Bearer ' + state.token } : {}) },
-    body: opts.body ? JSON.stringify(opts.body) : undefined });
+  let r;
+  try {
+    r = await fetch(path, { method: opts.method || 'GET',
+      headers: { 'Content-Type':'application/json', ...(state.token ? { Authorization:'Bearer ' + state.token } : {}) },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      signal: AbortSignal.timeout(120000) }); // AI generation can take a while
+  } catch (e) {
+    const my = (state.user?.language || 'my') === 'my';
+    throw new Error(e.name === 'TimeoutError' || e.name === 'AbortError'
+      ? (my ? 'ကြာလွန်းလို့ ရပ်လိုက်ပါတယ်။ ခဏနေမှ ထပ်စမ်းပါ။' : 'Request timed out. Please try again.')
+      : (my ? 'Internet connection စစ်ပြီး ထပ်စမ်းပါ။' : 'Network error. Check your connection and try again.'));
+  }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || ('Error ' + r.status));
   return data;
 }
+function confirmDialog(message) {
+  // Telegram WebView confirm()/prompt() are unreliable on some clients.
+  if (tg?.showConfirm) return new Promise(res => { try { tg.showConfirm(message, ok => res(Boolean(ok))); } catch { res(confirm(message)); } });
+  return Promise.resolve(confirm(message));
+}
 async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); }
-  catch { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
-  hapticOk(); toast(t('copied'), 'ok');
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; }
+  catch {
+    const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove();
+  }
+  if (ok) { hapticOk(); toast(t('copied'), 'ok'); }
+  else toast(text, 'err'); // show the text so the user can copy it manually
 }
 
 const creatorCredit = () => `<div class="creator-credit">✨ ${esc(state.config?.creator || 'Creator by HTET MYET AUNG')}</div>`;
@@ -152,7 +181,7 @@ function renderChrome() {
     <div class="brand"><div class="brand-badge">✦</div>
       <div><div class="brand-name">MYANMAR <span>AI HUB</span></div><div class="brand-sub">Premium AI Tools</div></div></div>
     <button class="credit-pill" id="pill-credits">🪙 ${u.balance}</button>
-    <button class="avatar" id="pill-avatar">${u.photoUrl ? `<img src="${esc(u.photoUrl)}" alt="">` : esc((u.firstName||'M')[0])}</button>
+    <button class="avatar" id="pill-avatar">${safePhoto(u.photoUrl) ? `<img src="${esc(safePhoto(u.photoUrl))}" alt="">` : esc((u.firstName||'M')[0])}</button>
   </div>`;
   $('#pill-credits').onclick = () => go('wallet');
   $('#pill-avatar').onclick = () => go('profile');
@@ -162,7 +191,9 @@ function renderChrome() {
   document.querySelectorAll('#bottomnav button').forEach(b => b.onclick = () => { haptic(); go(b.dataset.view); });
 }
 function go(view) { state.view = view; render(); window.scrollTo({ top:0 }); }
+let renderSeq = 0;
 async function render() {
+  const seq = ++renderSeq;
   renderChrome();
   const v = $('#view'); v.style.animation = 'none'; void v.offsetWidth; v.style.animation = '';
   try {
@@ -171,13 +202,18 @@ async function render() {
     else if (state.view === 'referral') await viewReferral(v);
     else if (state.view === 'wallet') await viewWallet(v);
     else if (state.view === 'profile') await viewProfile(v);
-  } catch (e) { v.innerHTML = `<div class="card empty"><span class="ei">⚠️</span>${esc(e.message)}</div>`; }
+  } catch (e) {
+    if (seq !== renderSeq) return; // a newer view already replaced this one
+    v.innerHTML = `<div class="card empty"><span class="ei">⚠️</span>${esc(e.message)}
+      <div style="margin-top:16px"><button class="btn" id="view-retry">🔄 ${(state.user?.language || 'my') === 'my' ? 'ထပ်စမ်းမယ်' : 'Try again'}</button></div></div>`;
+    const rb = $('#view-retry'); if (rb) rb.onclick = () => render();
+  }
 }
 function toolCard(tool, i) {
   const [c1,c2,glow] = TOOL_COLORS[i % TOOL_COLORS.length];
   const lang = state.user.language || 'my';
   return `<button class="tool" data-tool="${tool.id}" style="--c1:${c1};--c2:${c2};--glow:${glow};animation-delay:${i*0.045}s">
-    <div class="ti">${tool.icon}</div><h3>${esc(tool.name[lang] || tool.name.en)}</h3>
+    <div class="ti">${esc(tool.icon)}</div><h3>${esc(tool.name[lang] || tool.name.en)}</h3>
     <p>${esc(tool.desc[lang] || tool.desc.en)}</p>
     <div class="meta"><span class="cost">🪙 ${tool.cost}</span>${tool.premium ? `<span class="premium-tag">${t('premium')}</span>` : ''}<span class="arrow">›</span></div>
   </button>`;
@@ -215,7 +251,7 @@ async function viewHome(v) {
     <div class="section-head"><h2>${t('recent')}</h2></div>
     <div class="card">${me.recent.length ? me.recent.map(r => {
       const tool = tools.find(x => x.id === r.tool_id);
-      return `<div class="row"><div class="ri">${tool?.icon || '✨'}</div>
+      return `<div class="row"><div class="ri">${esc(tool?.icon || '✨')}</div>
         <div class="rt"><b>${esc(tool?.name[state.user.language] || r.tool_id)}</b><span>${esc(r.input)}…</span></div>
         <span class="amt minus">-${r.credits_used} 🪙</span></div>`;
     }).join('') : `<div class="empty"><span class="ei">🌟</span>${t('noRecent')}</div>`}</div>
@@ -229,13 +265,16 @@ async function viewHome(v) {
   $('#q-topup').onclick = () => go('wallet');
   $('#q-daily').onclick = claimDaily;
 }
+let claimingDaily = false;
 async function claimDaily() {
+  if (claimingDaily) return;
+  claimingDaily = true;
   haptic();
   try {
     const r = await api('/api/wallet/daily-claim', { method:'POST', body:{} });
     state.user.balance = r.balance; hapticOk();
     toast(`🎁 +${r.claimed} credits`, 'ok'); render();
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) { toast(e.message, 'err'); } finally { claimingDaily = false; }
 }
 // ---------- feedback ----------
 const FEEDBACK_CATS = [
@@ -330,10 +369,10 @@ function openTool(toolId) {
   const lang0 = state.user.language || 'my';
   let genLang = lang0, save = true, lastOutput = '', busy = false;
   const sheet = openSheet(`
-    <h2>${tool.icon} ${esc(tool.name[lang0] || tool.name.en)}</h2>
+    <h2>${esc(tool.icon)} ${esc(tool.name[lang0] || tool.name.en)}</h2>
     <p class="sub" style="margin-bottom:2px">${esc(tool.desc[lang0] || tool.desc.en)} · 🪙 ${tool.cost} ${t('perUse')}${tool.premium ? ' · ' + t('premium') : ''}</p>
     <label class="fl">${t('inputLabel')}</label>
-    <textarea class="ta" id="tool-input" placeholder="${esc(t('inputPh'))}"></textarea>
+    <textarea class="ta" id="tool-input" maxlength="4000" placeholder="${esc(t('inputPh'))}"></textarea>
     <label class="fl">${t('langLabel')}</label>
     <div class="seg" id="tool-lang">
       <button data-l="my" class="${genLang==='my'?'on':''}">🇲🇲 မြန်မာ</button>
@@ -366,7 +405,7 @@ function openTool(toolId) {
         <div class="result">${esc(lastOutput)}</div>
         <div class="btn-row" style="margin-top:12px">
           <button class="btn" id="out-copy">${t('copy')}</button>
-          <button class="btn ghost" id="out-regen">${t('regen')}</button>
+          <button class="btn ghost" id="out-regen">${t('regen')} · 🪙 ${tool.cost}</button>
         </div>`;
       sheet.querySelector('#out-copy').onclick = () => copyText(lastOutput);
       sheet.querySelector('#out-regen').onclick = generate;
@@ -457,11 +496,11 @@ function openPayment(kind, itemId, title, price) {
       </button>`).join('')}</div>
     <div class="pay-detail" id="pay-detail"></div>
     <label class="fl">${t('txnId')}</label>
-    <input class="in" id="pay-txn" placeholder="${esc(t('txnPh'))}" autocomplete="off">
+    <input class="in" id="pay-txn" maxlength="64" placeholder="${esc(t('txnPh'))}" autocomplete="off">
     <label class="fl">${t('amount')}</label>
     <input class="in" id="pay-amount" type="number" inputmode="numeric" value="${price}">
     <label class="fl">${t('screenshot')}</label>
-    <label class="upload" id="pay-upload">${t('chooseImg')}<input type="file" accept="image/png,image/jpeg,image/webp" hidden id="pay-file"></label>
+    <label class="upload" id="pay-upload"><span id="pay-upload-label">${t('chooseImg')}</span><input type="file" accept="image/png,image/jpeg,image/webp" hidden id="pay-file"></label>
     <div class="notice" style="margin-top:16px">ℹ️ ${t('payNote')}</div>
     <button class="btn" id="pay-submit">${t('submitPay')}</button>`);
   function renderDetail() {
@@ -487,19 +526,25 @@ function openPayment(kind, itemId, title, price) {
   });
   sheet.querySelector('#pay-file').onchange = e => {
     const file = e.target.files[0]; if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { toast('Max 5MB', 'err'); return; }
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      toast((state.user?.language || 'my') === 'my' ? 'Screenshot က PNG / JPG / WebP ပဲ ရပါတယ်' : 'Screenshot must be PNG, JPG or WebP', 'err');
+      e.target.value = ''; return;
+    }
+    if (file.size > 5 * 1024 * 1024) { toast('Max 5MB', 'err'); e.target.value = ''; return; }
     const reader = new FileReader();
     reader.onload = () => {
       screenshotData = reader.result;
-      sheet.querySelector('#pay-upload').innerHTML = `✅ ${esc(file.name)}<br><img src="${screenshotData}" alt="">`;
+      // Keep the file input alive so the user can re-choose a screenshot.
+      sheet.querySelector('#pay-upload-label').innerHTML = `✅ ${esc(file.name)}<br><img src="${screenshotData}" alt="">`;
     };
+    reader.onerror = () => toast('Screenshot ဖတ်လို့ မရပါ။ ထပ်ရွေးပါ။', 'err');
     reader.readAsDataURL(file);
   };
   sheet.querySelector('#pay-submit').onclick = async () => {
     const btn = sheet.querySelector('#pay-submit');
     const transactionId = sheet.querySelector('#pay-txn').value.trim();
     const amountMmk = Number(sheet.querySelector('#pay-amount').value);
-    if (!transactionId || !amountMmk) { toast(t('txnId') + ' + ' + t('amount'), 'err'); return; }
+    if (transactionId.length < 4 || !(amountMmk > 0)) { toast(t('txnId') + ' + ' + t('amount'), 'err'); return; }
     btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${t('loading')}`;
     try {
       const r = await api('/api/payments', { method:'POST', body:{ kind, itemId, method: method.id, transactionId, amountMmk, screenshot: screenshotData || undefined } });
@@ -536,7 +581,7 @@ async function viewReferral(v) {
       haptic();
       const text = encodeURIComponent('MYANMAR AI HUB — Premium AI Tools 🇲🇲✨');
       const share = `https://t.me/share/url?url=${encodeURIComponent(r.link)}&text=${text}`;
-      if (tg?.openTelegramLink) tg.openTelegramLink(share); else window.open(share, '_blank');
+      if (tg?.openTelegramLink) tg.openTelegramLink(share); else window.open(share, '_blank', 'noopener');
     };
   }
 }
@@ -574,13 +619,13 @@ function aboutHelpHtml() {
 }
 
 async function viewProfile(v) {
-  const [me, hist] = await Promise.all([api('/api/me'), api('/api/history')]);
+  const [me, hist] = await Promise.all([api('/api/me'), api('/api/history'), loadTools().catch(() => [])]);
   state.user = me.user; renderChrome();
   const u = me.user;
   v.innerHTML = `<div class="stagger">
     <h1 class="page">${t('profileTitle')}</h1><p class="sub"></p>
     <div class="card pad" style="display:flex;gap:15px;align-items:center">
-      <div class="avatar" style="width:64px;height:64px;font-size:27px">${u.photoUrl ? `<img src="${esc(u.photoUrl)}" alt="">` : esc((u.firstName||'M')[0])}</div>
+      <div class="avatar" style="width:64px;height:64px;font-size:27px">${safePhoto(u.photoUrl) ? `<img src="${esc(safePhoto(u.photoUrl))}" alt="">` : esc((u.firstName||'M')[0])}</div>
       <div style="flex:1;min-width:0">
         <div style="font-size:19px;font-weight:900">${esc(u.firstName || '')} ${esc(u.lastName || '')}</div>
         <div style="color:var(--muted);font-size:13.5px">${u.username ? '@' + esc(u.username) : ''}</div>
@@ -605,7 +650,7 @@ async function viewProfile(v) {
     ${aboutHelpHtml()}
     <div class="section-head"><h2>🕘 ${t('myHistory')}</h2></div>
     <div class="card">${hist.history.length ? hist.history.map(h => `
-      <div class="row"><div class="ri">${state.tools.find(x => x.id === h.tool_id)?.icon || '✨'}</div>
+      <div class="row"><div class="ri">${esc(state.tools.find(x => x.id === h.tool_id)?.icon || '✨')}</div>
         <div class="rt"><b>${esc(h.input.slice(0, 60))}</b><span>${fmtDate(h.created_at)} · -${h.credits_used} 🪙</span></div>
         <button class="copy-btn" data-copy-hist="${h.id}">📋</button></div>`).join('')
       : `<div class="empty"><span class="ei">🌟</span>${t('noHistory')}</div>`}</div>
@@ -613,8 +658,10 @@ async function viewProfile(v) {
   </div>`;
   v.querySelectorAll('#lang-seg button').forEach(b => b.onclick = async () => {
     haptic();
-    const r = await api('/api/me/language', { method:'POST', body:{ language: b.dataset.l } });
-    state.user = r.user; render();
+    try {
+      const r = await api('/api/me/language', { method:'POST', body:{ language: b.dataset.l } });
+      state.user = r.user; render();
+    } catch (e) { toast(e.message, 'err'); }
   });
   v.querySelectorAll('[data-copy-hist]').forEach(b => b.onclick = () => {
     const h = hist.history.find(x => x.id == b.dataset.copyHist);
@@ -640,7 +687,7 @@ async function openAdmin() {
     const statCard = (v, k) => `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`;
     const chartMax = Math.max(1, ...st.dailySeries.flatMap(d => [d.new_users, d.generations]));
     const barH = n => n > 0 ? Math.max(6, Math.round(n / chartMax * 100)) : 2;
-    const toolName = id => { const tool = stats.tools.find(x => x.id === id); return tool ? `${tool.icon} ${esc(tool.name.en)}` : esc(id); };
+    const toolName = id => { const tool = stats.tools.find(x => x.id === id); return tool ? `${esc(tool.icon)} ${esc(tool.name.en)}` : esc(id); };
     sheet.innerHTML = `<div class="grab"></div><h2>${t('admin')}</h2><p class="sub">MYANMAR AI HUB</p>
       <div class="admin-grid">
         <div class="stat"><div class="v">${stats.totalUsers}</div><div class="k">Total users</div></div>
@@ -749,7 +796,7 @@ async function openAdmin() {
           <input class="in" data-pkg-credits="${p.id}" type="number" value="${p.credits}"></div>`).join('')}
         <label class="fl">AI Tools (on/off · cost · premium)</label>
         ${stats.tools.map(tool => `<div class="switch-row" style="padding:9px 0">
-          <span>${tool.icon} ${esc(tool.name.en)}</span>
+          <span>${esc(tool.icon)} ${esc(tool.name.en)}</span>
           <span style="display:flex;gap:7px;align-items:center">
             <input class="in" style="width:64px;padding:8px" type="number" data-tool-cost="${tool.id}" value="${tool.cost}">
             <button class="toggle ${tool.enabled ? 'on' : ''}" data-tool-on="${tool.id}" title="enabled"></button>
@@ -769,6 +816,7 @@ async function openAdmin() {
           </div></div></div>`).join('') : '<div class="empty">No users</div>';
       sheet.querySelectorAll('[data-u-credits]').forEach(b => b.onclick = async () => {
         const amount = prompt('Credits amount (use - to deduct):'); if (!amount) return;
+        if (!Number.isFinite(Number(amount)) || Number(amount) === 0) { toast('Enter a non-zero number', 'err'); return; }
         try { await api(`/api/admin/users/${b.dataset.uCredits}/credits`, { method:'POST', body:{ amount:Number(amount) } }); toast('✅ Done', 'ok'); openAdmin(); }
         catch (e) { toast(e.message, 'err'); }
       });
@@ -788,7 +836,7 @@ async function openAdmin() {
     sheet.querySelector('#broadcast-send').onclick = async () => {
       const message = bcMsg.value.trim();
       if (!message) { toast('📣 Broadcast စာသား အရင် ရိုက်ထည့်ပါ', 'err'); return; }
-      if (!confirm(`User ${st.broadcastRecipients} ယောက်လုံးဆီ ဒီ message ပို့မှာ သေချာလား?\n\n${message.slice(0, 200)}`)) return;
+      if (!(await confirmDialog(`User ${st.broadcastRecipients} ယောက်လုံးဆီ ဒီ message ပို့မှာ သေချာလား?\n\n${message.slice(0, 200)}`))) return;
       const btn = sheet.querySelector('#broadcast-send');
       const result = sheet.querySelector('#broadcast-result');
       btn.disabled = true; btn.innerHTML = '<span class="spin"></span> ပို့နေပါတယ်…';
@@ -811,7 +859,10 @@ async function openAdmin() {
     let qTimer;
     sheet.querySelector('#admin-q').oninput = e => {
       clearTimeout(qTimer);
-      qTimer = setTimeout(async () => renderUsers((await api('/api/admin/users?q=' + encodeURIComponent(e.target.value))).users), 300);
+      qTimer = setTimeout(async () => {
+        try { renderUsers((await api('/api/admin/users?q=' + encodeURIComponent(e.target.value))).users); }
+        catch (err) { toast(err.message, 'err'); }
+      }, 300);
     };
     sheet.querySelectorAll('[data-fb-read]').forEach(b => b.onclick = async () => {
       b.disabled = true;
@@ -821,7 +872,7 @@ async function openAdmin() {
     sheet.querySelectorAll('[data-approve],[data-reject]').forEach(b => b.onclick = async () => {
       const action = b.dataset.approve ? 'approve' : 'reject';
       const id = b.dataset.approve || b.dataset.reject;
-      if (!confirm(`${action} payment #${id}?`)) return;
+      if (!(await confirmDialog(`${action} payment #${id}?`))) return;
       try { await api(`/api/admin/payments/${id}/${action}`, { method:'POST', body:{} }); hapticOk(); toast('✅ ' + action + 'd', 'ok'); openAdmin(); }
       catch (e) { toast(e.message, 'err'); }
     });
@@ -830,7 +881,13 @@ async function openAdmin() {
         const r = await fetch(`/api/admin/payments/${b.dataset.shot}/screenshot`, { headers:{ Authorization:'Bearer ' + state.token } });
         if (!r.ok) throw new Error('No screenshot');
         const url = URL.createObjectURL(await r.blob());
-        window.open(url, '_blank');
+        // Overlay inside the app: window.open after async fetch is often
+        // popup-blocked in Telegram WebView.
+        const ov = document.createElement('div');
+        ov.className = 'shot-overlay';
+        ov.innerHTML = `<img src="${url}" alt="Payment screenshot"><button class="btn" style="margin-top:14px">${t('close')}</button>`;
+        ov.onclick = () => { ov.remove(); URL.revokeObjectURL(url); };
+        document.body.appendChild(ov);
       } catch (e) { toast(e.message, 'err'); }
     });
     sheet.querySelectorAll('.toggle[data-tool-on],.toggle[data-tool-premium]').forEach(b => b.onclick = () => { b.classList.toggle('on'); haptic(); });
@@ -877,10 +934,10 @@ async function boot() {
     let authBody = null;
     if (initData) authBody = { initData, startParam };
     else if (state.config.devAuth) {
-      let dev = JSON.parse(localStorage.getItem('mah_dev_user') || 'null');
+      let dev = null; try { dev = JSON.parse(store.get('mah_dev_user') || 'null'); } catch { dev = null; }
       if (!dev) {
         dev = { id: Math.floor(100000 + Math.random() * 900000), first_name: 'Dev User', username: 'devuser', language_code: 'my' };
-        localStorage.setItem('mah_dev_user', JSON.stringify(dev));
+        store.set('mah_dev_user', JSON.stringify(dev));
       }
       authBody = { devUser: dev, startParam };
     }
@@ -891,7 +948,7 @@ async function boot() {
       return;
     }
     const auth = await api('/api/auth/telegram', { method:'POST', body: authBody });
-    state.token = auth.token; localStorage.setItem('mah_token', auth.token);
+    state.token = auth.token; store.set('mah_token', auth.token);
     state.user = auth.user;
     document.documentElement.lang = auth.user.language || 'my';
     $('#splash').classList.add('gone');
@@ -900,7 +957,8 @@ async function boot() {
     await render();
     if (state.pendingFeedback) { state.pendingFeedback = false; openFeedback(); }
   } catch (e) {
-    showGate(t('setupNeeded'), e.message);
+    showGate(t('setupNeeded'), e.message,
+      `<button class="btn" onclick="location.reload()">🔄 ${(state.user?.language || 'my') === 'my' ? 'ထပ်စမ်းမယ်' : 'Try again'}</button>`);
   }
 }
 boot();
