@@ -1,0 +1,1 @@
+{"description":"MYANMAR AI HUB – Premium Telegram Mini App + Web App","engines":{"node":">=22.5"},"name":"myanmar-ai-hub","private":true,"scripts":{"dev":"ALLOW_DEV_AUTH=true node server.js","set-menu-button":"node scripts/set-menu-button.js","start":"node server.js","test":"node test/smoke.test.js"},"version":"1.0.0"}

@@ -1,0 +1,631 @@
+'use strict';
+const tg = window.Telegram?.WebApp;
+if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor('#05060f'); tg.setBackgroundColor('#05060f'); } catch {} }
+const haptic = (type = 'light') => { try { tg?.HapticFeedback?.impactOccurred(type); } catch {} };
+const hapticOk = () => { try { tg?.HapticFeedback?.notificationOccurred('success'); } catch {} };
+
+const I18N = {
+  my: { home:'ပင်မ', tools:'AI Tools', referral:'ဖိတ်ခေါ်', wallet:'Wallet', profile:'Profile',
+    hello:'မင်္ဂလာပါ 👋', credits:'AI Credits', todayGen:'ဒီနေ့ Generate', todayUsed:'ဒီနေ့ သုံးပြီး',
+    featured:'⭐ Featured AI Tools', seeAll:'အားလုံးကြည့်ရန်', recent:'🕘 Recent Activity',
+    noRecent:'ဒီမှာ မကြာသေးခင်က လုပ်ဆောင်ချက်တွေ ပြပါမယ်။ ပထမဆုံး AI tool တစ်ခုကို စမ်းကြည့်ပါ။',
+    daily:'Daily Credits', dailySub:'နေ့တိုင်း အခမဲ့ ရယူပါ', invite:'သူငယ်ချင်းဖိတ်ရန်', topup:'Credits ဖြည့်ရန်', history:'History',
+    toolsTitle:'AI Tools 🤖', toolsSub:'လုပ်ငန်းနဲ့ content အတွက် AI tool ၁၀ မျိုး — မြန်မာ / English နှစ်မျိုးလုံး ရပါတယ်။',
+    inputLabel:'အကြောင်းအရာ ရိုက်ထည့်ပါ', inputPh:'ဥပမာ — မြန်မာရိုးရာ လက်ဖက်ရည်ဆိုင် အသစ်ဖွင့်မယ်၊ လူငယ်တွေ လာအောင် ရေးပေးပါ…',
+    langLabel:'ဘာသာစကား', generate:'✨ Generate လုပ်မယ်', generating:'AI က ဖန်တီးနေပါတယ်…',
+    copy:'📋 Copy', regen:'🔄 ပြန်ထုတ်မယ်', saveHist:'History မှာ သိမ်းမယ်', copied:'Copy လုပ်ပြီးပါပြီ ✅',
+    result:'ရလဒ်', premium:'PREMIUM', perUse:'credits / ကြိမ်',
+    walletTitle:'Wallet 💳', walletSub:'Credits, subscription plan နဲ့ payment မှတ်တမ်းများ',
+    balance:'လက်ကျန် Credits', claimDaily:'🎁 Daily Free Credits ရယူမယ်',
+    plans:'Subscription Plans', packages:'Credit Packages', buy:'ဝယ်ယူမယ်', month:'/ လ',
+    txHistory:'Credit မှတ်တမ်း', payHistory:'Payment မှတ်တမ်း', noTx:'မှတ်တမ်း မရှိသေးပါ',
+    payTitle:'ငွေပေးချေရန်', payMethod:'Payment Method ရွေးပါ', accName:'Account Name', phone:'ဖုန်းနံပါတ်',
+    copyPhone:'Copy', txnId:'Transaction ID', txnPh:'Payment app ထဲက Transaction ID ရိုက်ထည့်ပါ',
+    amount:'လွှဲလိုက်တဲ့ ပမာဏ (MMK)', screenshot:'Payment Screenshot (ရွေးချယ်နိုင်)', chooseImg:'📸 Screenshot ရွေးရန်',
+    submitPay:'✅ Payment တင်သွင်းမယ်', payNote:'ငွေလွှဲပြီးမှ တင်သွင်းပါ။ Admin က စစ်ဆေးအတည်ပြုပြီးမှ Credits / Plan ကို ထည့်ပေးပါမယ်။',
+    refTitle:'Referral 🎁', refSub:'သူငယ်ချင်းဖိတ်ပြီး Credits အခမဲ့ ရယူပါ',
+    refReward:'သူငယ်ချင်းတစ်ယောက် ဝင်တိုင်း', refCredits:'Credits ရပါမယ်',
+    yourLink:'သင့် Referral Link', inviteBtn:'📨 သူငယ်ချင်းကို ဖိတ်မယ်',
+    invited:'ဖိတ်ထားသူ', successful:'အောင်မြင်သူ', earned:'ရရှိပြီး Credits', refHistory:'Referral မှတ်တမ်း',
+    profileTitle:'Profile 👤', settings:'Settings', language:'ဘာသာစကား / Language',
+    plan:'လက်ရှိ Plan', telegramId:'Telegram ID', username:'Username',
+    myHistory:'ကျွန်ုပ်၏ AI History', noHistory:'History မရှိသေးပါ။ AI tool တစ်ခု စမ်းသုံးကြည့်ပါ။',
+    admin:'🛡️ Admin Dashboard', openTelegram:'ဒီ App ကို Telegram ထဲမှာ ဖွင့်ပါ',
+    openTelegramSub:'သင့် Telegram account နဲ့ လုံခြုံစွာ ဝင်ရောက်ဖို့ Bot ကနေ Mini App ကို ဖွင့်ပေးပါ။',
+    setupNeeded:'Setup လိုအပ်နေပါတယ်', close:'ပိတ်မယ်', loading:'ခဏစောင့်ပါ…' },
+  en: { home:'Home', tools:'AI Tools', referral:'Referral', wallet:'Wallet', profile:'Profile',
+    hello:'Welcome back 👋', credits:'AI Credits', todayGen:'Generated today', todayUsed:'Credits used today',
+    featured:'⭐ Featured AI Tools', seeAll:'See all', recent:'🕘 Recent Activity',
+    noRecent:'Your recent activity will appear here. Try your first AI tool.',
+    daily:'Daily Credits', dailySub:'Claim free every day', invite:'Invite friends', topup:'Top up credits', history:'History',
+    toolsTitle:'AI Tools 🤖', toolsSub:'10 AI tools for business & content — in Myanmar or English.',
+    inputLabel:'Describe what you need', inputPh:'e.g. Opening a new traditional Myanmar tea shop for young customers…',
+    langLabel:'Language', generate:'✨ Generate', generating:'AI is creating…',
+    copy:'📋 Copy', regen:'🔄 Regenerate', saveHist:'Save to history', copied:'Copied ✅',
+    result:'Result', premium:'PREMIUM', perUse:'credits / use',
+    walletTitle:'Wallet 💳', walletSub:'Credits, subscription plans and payment records',
+    balance:'Available Credits', claimDaily:'🎁 Claim Daily Free Credits',
+    plans:'Subscription Plans', packages:'Credit Packages', buy:'Buy now', month:'/ month',
+    txHistory:'Credit History', payHistory:'Payment History', noTx:'No records yet',
+    payTitle:'Make Payment', payMethod:'Choose payment method', accName:'Account Name', phone:'Phone number',
+    copyPhone:'Copy', txnId:'Transaction ID', txnPh:'Enter the Transaction ID from your payment app',
+    amount:'Amount transferred (MMK)', screenshot:'Payment screenshot (optional)', chooseImg:'📸 Choose screenshot',
+    submitPay:'✅ Submit Payment', payNote:'Transfer first, then submit. An admin verifies manually before credits/plan are added.',
+    refTitle:'Referral 🎁', refSub:'Invite friends and earn free credits',
+    refReward:'Earn', refCredits:'credits for every friend who joins',
+    yourLink:'Your Referral Link', inviteBtn:'📨 Invite Friends',
+    invited:'Invited', successful:'Successful', earned:'Credits earned', refHistory:'Referral History',
+    profileTitle:'Profile 👤', settings:'Settings', language:'Language / ဘာသာစကား',
+    plan:'Current Plan', telegramId:'Telegram ID', username:'Username',
+    myHistory:'My AI History', noHistory:'No history yet. Try an AI tool.',
+    admin:'🛡️ Admin Dashboard', openTelegram:'Open this app inside Telegram',
+    openTelegramSub:'Open the Mini App from the bot to sign in securely with your Telegram account.',
+    setupNeeded:'Setup required', close:'Close', loading:'Please wait…' },
+};
+const TOOL_COLORS = [
+  ['#3b82f6','#1d4ed8','rgba(59,130,246,.45)'],['#ec4899','#9333ea','rgba(236,72,153,.42)'],
+  ['#f59e0b','#ea580c','rgba(245,158,11,.42)'],['#10b981','#047857','rgba(16,185,129,.4)'],
+  ['#facc15','#f97316','rgba(250,204,21,.38)'],['#ef4444','#be123c','rgba(239,68,68,.4)'],
+  ['#06b6d4','#2563eb','rgba(6,182,212,.42)'],['#8b5cf6','#6d28d9','rgba(139,92,246,.45)'],
+  ['#22c55e','#15803d','rgba(34,197,94,.4)'],['#a855f7','#db2777','rgba(168,85,247,.45)'],
+];
+const state = { config:null, token:localStorage.getItem('mah_token')||'', user:null, view:'home',
+  tools:[], me:null, wallet:null, referral:null, history:null };
+const t = k => (I18N[state.user?.language || 'my'] || I18N.my)[k] || k;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtDate = s => { try { return new Date(s.replace(' ','T')+'Z').toLocaleString(); } catch { return s; } };
+const $ = sel => document.querySelector(sel);
+
+function toast(msg, kind='') {
+  const el = document.createElement('div'); el.className = 'toast ' + kind; el.textContent = msg;
+  $('#toast-root').appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .35s'; setTimeout(() => el.remove(), 380); }, 3600);
+}
+async function api(path, opts = {}) {
+  const r = await fetch(path, { method: opts.method || 'GET',
+    headers: { 'Content-Type':'application/json', ...(state.token ? { Authorization:'Bearer ' + state.token } : {}) },
+    body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('Error ' + r.status));
+  return data;
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
+  hapticOk(); toast(t('copied'), 'ok');
+}
+
+// ---------- sheet ----------
+let sheetCleanup = null;
+function openSheet(html) {
+  closeSheet();
+  const wrap = document.createElement('div'); wrap.className = 'sheet-wrap';
+  wrap.innerHTML = `<div class="sheet"><div class="grab"></div>${html}</div>`;
+  wrap.addEventListener('click', e => { if (e.target === wrap) closeSheet(); });
+  $('#sheet-root').appendChild(wrap);
+  if (tg?.BackButton) { tg.BackButton.show(); tg.BackButton.onClick(closeSheet); }
+  return wrap.querySelector('.sheet');
+}
+function closeSheet() {
+  $('#sheet-root').innerHTML = '';
+  if (tg?.BackButton) { try { tg.BackButton.hide(); tg.BackButton.offClick(closeSheet); } catch {} }
+  if (sheetCleanup) { sheetCleanup(); sheetCleanup = null; }
+}
+
+// ---------- chrome ----------
+function renderChrome() {
+  const u = state.user;
+  $('#topbar').innerHTML = `<div class="top-row">
+    <div class="brand"><div class="brand-badge">✦</div>
+      <div><div class="brand-name">MYANMAR <span>AI HUB</span></div><div class="brand-sub">Premium AI Tools</div></div></div>
+    <button class="credit-pill" id="pill-credits">🪙 ${u.balance}</button>
+    <button class="avatar" id="pill-avatar">${u.photoUrl ? `<img src="${esc(u.photoUrl)}" alt="">` : esc((u.firstName||'M')[0])}</button>
+  </div>`;
+  $('#pill-credits').onclick = () => go('wallet');
+  $('#pill-avatar').onclick = () => go('profile');
+  const tabs = [['home','🏠'],['tools','🤖'],['referral','🎁'],['wallet','💳'],['profile','👤']];
+  $('#bottomnav').innerHTML = tabs.map(([v,icon]) =>
+    `<button data-view="${v}" class="${state.view===v?'on':''}"><span class="ni">${icon}</span>${t(v)}</button>`).join('');
+  document.querySelectorAll('#bottomnav button').forEach(b => b.onclick = () => { haptic(); go(b.dataset.view); });
+}
+function go(view) { state.view = view; render(); window.scrollTo({ top:0 }); }
+async function render() {
+  renderChrome();
+  const v = $('#view'); v.style.animation = 'none'; void v.offsetWidth; v.style.animation = '';
+  try {
+    if (state.view === 'home') await viewHome(v);
+    else if (state.view === 'tools') await viewTools(v);
+    else if (state.view === 'referral') await viewReferral(v);
+    else if (state.view === 'wallet') await viewWallet(v);
+    else if (state.view === 'profile') await viewProfile(v);
+  } catch (e) { v.innerHTML = `<div class="card empty"><span class="ei">⚠️</span>${esc(e.message)}</div>`; }
+}
+function toolCard(tool, i) {
+  const [c1,c2,glow] = TOOL_COLORS[i % TOOL_COLORS.length];
+  const lang = state.user.language || 'my';
+  return `<button class="tool" data-tool="${tool.id}" style="--c1:${c1};--c2:${c2};--glow:${glow};animation-delay:${i*0.045}s">
+    <div class="ti">${tool.icon}</div><h3>${esc(tool.name[lang] || tool.name.en)}</h3>
+    <p>${esc(tool.desc[lang] || tool.desc.en)}</p>
+    <div class="meta"><span class="cost">🪙 ${tool.cost}</span>${tool.premium ? `<span class="premium-tag">${t('premium')}</span>` : ''}<span class="arrow">›</span></div>
+  </button>`;
+}
+function bindTools(root) {
+  root.querySelectorAll('[data-tool]').forEach(el => el.onclick = () => { haptic(); openTool(el.dataset.tool); });
+}
+async function loadTools() { if (!state.tools.length) state.tools = (await api('/api/tools')).tools; return state.tools; }
+
+// ---------- views ----------
+async function viewHome(v) {
+  const [me, tools] = await Promise.all([api('/api/me'), loadTools()]);
+  state.me = me; state.user = me.user; renderChrome();
+  const u = me.user;
+  v.innerHTML = `<div class="stagger">
+    <div class="hero">
+      <div class="hello">${t('hello')}</div>
+      <div class="name">${esc(u.firstName || 'Friend')}${u.lastName ? ' ' + esc(u.lastName) : ''}</div>
+      <span class="plan-chip ${u.plan.id==='pro'?'pro':''}">${u.plan.id==='pro'?'👑':u.plan.id==='basic'?'⭐':'🌱'} ${esc(u.plan.name)} PLAN</span>
+      <div class="hero-grid" style="margin-top:16px">
+        <div class="stat"><div class="v">🪙 ${u.balance}</div><div class="k">${t('credits')}</div></div>
+        <div class="stat"><div class="v">${me.today.generations}</div><div class="k">${t('todayGen')}</div></div>
+        <div class="stat"><div class="v">${me.today.creditsUsed}</div><div class="k">${t('todayUsed')}</div></div>
+      </div>
+    </div>
+    <div class="quick">
+      <button id="q-daily"><span class="qi qi-a">🎁</span>${t('daily')}</button>
+      <button id="q-tools"><span class="qi qi-b">🤖</span>${t('tools')}</button>
+      <button id="q-invite"><span class="qi qi-c">📨</span>${t('referral')}</button>
+      <button id="q-topup"><span class="qi qi-d">💳</span>${t('wallet')}</button>
+    </div>
+    <div class="section-head"><h2>${t('featured')}</h2><button id="see-all">${t('seeAll')} ›</button></div>
+    <div class="tools-grid">${tools.slice(0,4).map(toolCard).join('')}</div>
+    <div class="section-head"><h2>${t('recent')}</h2></div>
+    <div class="card">${me.recent.length ? me.recent.map(r => {
+      const tool = tools.find(x => x.id === r.tool_id);
+      return `<div class="row"><div class="ri">${tool?.icon || '✨'}</div>
+        <div class="rt"><b>${esc(tool?.name[state.user.language] || r.tool_id)}</b><span>${esc(r.input)}…</span></div>
+        <span class="amt minus">-${r.credits_used} 🪙</span></div>`;
+    }).join('') : `<div class="empty"><span class="ei">🌟</span>${t('noRecent')}</div>`}</div>
+  </div>`;
+  bindTools(v);
+  $('#see-all').onclick = () => go('tools');
+  $('#q-tools').onclick = () => go('tools');
+  $('#q-invite').onclick = () => go('referral');
+  $('#q-topup').onclick = () => go('wallet');
+  $('#q-daily').onclick = claimDaily;
+}
+async function claimDaily() {
+  haptic();
+  try {
+    const r = await api('/api/wallet/daily-claim', { method:'POST', body:{} });
+    state.user.balance = r.balance; hapticOk();
+    toast(`🎁 +${r.claimed} credits`, 'ok'); render();
+  } catch (e) { toast(e.message, 'err'); }
+}
+async function viewTools(v) {
+  const tools = await loadTools();
+  v.innerHTML = `<h1 class="page">${t('toolsTitle')}</h1><p class="sub">${t('toolsSub')}</p>
+    ${state.config && !state.config.aiConfigured ? `<div class="notice">⚙️ ${t('setupNeeded')}: AI_API_KEY</div>` : ''}
+    <div class="tools-grid">${tools.map(toolCard).join('')}</div>`;
+  bindTools(v);
+}
+function openTool(toolId) {
+  const tool = state.tools.find(x => x.id === toolId); if (!tool) return;
+  const lang0 = state.user.language || 'my';
+  let genLang = lang0, save = true, lastOutput = '', busy = false;
+  const sheet = openSheet(`
+    <h2>${tool.icon} ${esc(tool.name[lang0] || tool.name.en)}</h2>
+    <p class="sub" style="margin-bottom:2px">${esc(tool.desc[lang0] || tool.desc.en)} · 🪙 ${tool.cost} ${t('perUse')}${tool.premium ? ' · ' + t('premium') : ''}</p>
+    <label class="fl">${t('inputLabel')}</label>
+    <textarea class="ta" id="tool-input" placeholder="${esc(t('inputPh'))}"></textarea>
+    <label class="fl">${t('langLabel')}</label>
+    <div class="seg" id="tool-lang">
+      <button data-l="my" class="${genLang==='my'?'on':''}">🇲🇲 မြန်မာ</button>
+      <button data-l="en" class="${genLang==='en'?'on':''}">🇬🇧 English</button>
+    </div>
+    <div class="switch-row"><span>${t('saveHist')}</span><button class="toggle on" id="tool-save" aria-label="save"></button></div>
+    <button class="btn" id="tool-gen">${t('generate')} · 🪙 ${tool.cost}</button>
+    <div id="tool-out" style="margin-top:16px"></div>`);
+  sheet.querySelectorAll('#tool-lang button').forEach(b => b.onclick = () => {
+    genLang = b.dataset.l; haptic();
+    sheet.querySelectorAll('#tool-lang button').forEach(x => x.classList.toggle('on', x === b));
+  });
+  const saveBtn = sheet.querySelector('#tool-save');
+  saveBtn.onclick = () => { save = !save; saveBtn.classList.toggle('on', save); haptic(); };
+  async function generate() {
+    if (busy) return;
+    const input = sheet.querySelector('#tool-input').value.trim();
+    if (!input) { toast(t('inputLabel') + ' ✍️', 'err'); return; }
+    busy = true; haptic('medium');
+    const btn = sheet.querySelector('#tool-gen');
+    btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${t('generating')}`;
+    sheet.querySelector('#tool-out').innerHTML = `<div class="shimmer"><i style="width:92%"></i><i style="width:78%"></i><i style="width:85%"></i><i style="width:55%"></i></div>`;
+    try {
+      const r = await api('/api/ai/generate', { method:'POST', body:{
+        toolId: tool.id, input, language: genLang, save,
+        idempotencyKey: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random() } });
+      lastOutput = r.output; state.user.balance = r.balance; renderChrome(); hapticOk();
+      sheet.querySelector('#tool-out').innerHTML = `
+        <label class="fl">${t('result')} · 🪙 ${state.user.balance}</label>
+        <div class="result">${esc(lastOutput)}</div>
+        <div class="btn-row" style="margin-top:12px">
+          <button class="btn" id="out-copy">${t('copy')}</button>
+          <button class="btn ghost" id="out-regen">${t('regen')}</button>
+        </div>`;
+      sheet.querySelector('#out-copy').onclick = () => copyText(lastOutput);
+      sheet.querySelector('#out-regen').onclick = generate;
+      sheet.querySelector('#tool-out').scrollIntoView({ behavior:'smooth', block:'nearest' });
+    } catch (e) {
+      sheet.querySelector('#tool-out').innerHTML = `<div class="notice" style="margin:0">⚠️ ${esc(e.message)}</div>`;
+      toast(e.message, 'err');
+    } finally {
+      busy = false; btn.disabled = false; btn.innerHTML = `${t('generate')} · 🪙 ${tool.cost}`;
+    }
+  }
+  sheet.querySelector('#tool-gen').onclick = generate;
+  setTimeout(() => sheet.querySelector('#tool-input')?.focus(), 350);
+}
+
+async function viewWallet(v) {
+  const w = await api('/api/wallet'); state.wallet = w;
+  state.user.balance = w.balance; renderChrome();
+  v.innerHTML = `<div class="stagger">
+    <h1 class="page">${t('walletTitle')}</h1><p class="sub">${t('walletSub')}</p>
+    <div class="hero">
+      <div class="hello">${t('balance')}</div>
+      <div class="name" style="font-size:40px;margin-bottom:6px">🪙 ${w.balance}</div>
+      <span class="plan-chip ${w.plan.id==='pro'?'pro':''}">${esc(w.plan.name)} PLAN</span>
+      <button class="btn" id="claim" style="margin-top:18px;background:rgba(255,255,255,.16);box-shadow:none;border:1px solid rgba(255,255,255,.35)">${t('claimDaily')} (+${w.dailyFreeCredits})</button>
+    </div>
+    <div class="section-head"><h2>👑 ${t('plans')}</h2></div>
+    <div class="plans">${w.plans.map(p => `
+      <button class="plan ${p.id==='pro'?'sel':''}" data-buy-plan="${p.id}" ${p.id==='free'?'disabled':''}>
+        ${p.id==='pro' ? '<span class="pop">POPULAR</span>' : ''}
+        <div class="pname">${esc(p.name)}</div>
+        <div class="price">${p.price_mmk ? p.price_mmk.toLocaleString() + ' <small>MMK ' + t('month') + '</small>' : 'FREE'}</div>
+        <div style="color:#fde68a;font-weight:850">🪙 ${p.credits} credits</div>
+        <ul>${(p.features||[]).map(f => `<li>${esc(f)}</li>`).join('')}</ul>
+      </button>`).join('')}</div>
+    <div class="section-head"><h2>🪙 ${t('packages')}</h2></div>
+    <div class="card">${w.packages.map(pk => `
+      <div class="row"><div class="ri">🪙</div>
+        <div class="rt"><b>${esc(pk.name)}</b><span>${pk.price_mmk.toLocaleString()} MMK</span></div>
+        <button class="btn small" data-buy-pkg="${pk.id}">${t('buy')}</button></div>`).join('')}</div>
+    <div class="section-head"><h2>${t('payHistory')}</h2></div>
+    <div class="card">${w.payments.length ? w.payments.map(p => `
+      <div class="row"><div class="ri">🧾</div>
+        <div class="rt"><b>${esc(p.item_id)} · ${p.amount_mmk.toLocaleString()} MMK</b>
+        <span>${esc(p.method)} · ${esc(p.transaction_id)} · ${fmtDate(p.created_at)}</span></div>
+        <span class="badge ${p.status}">${p.status.toUpperCase()}</span></div>`).join('')
+      : `<div class="empty">${t('noTx')}</div>`}</div>
+    <div class="section-head"><h2>${t('txHistory')}</h2></div>
+    <div class="card">${w.transactions.length ? w.transactions.map(x => `
+      <div class="row"><div class="ri">${x.amount >= 0 ? '➕' : '✨'}</div>
+        <div class="rt"><b>${esc(x.description || x.type)}</b><span>${fmtDate(x.created_at)} · balance ${x.balance_after}</span></div>
+        <span class="amt ${x.amount >= 0 ? 'plus' : 'minus'}">${x.amount >= 0 ? '+' : ''}${x.amount} 🪙</span></div>`).join('')
+      : `<div class="empty">${t('noTx')}</div>`}</div>
+  </div>`;
+  $('#claim').onclick = claimDaily;
+  v.querySelectorAll('[data-buy-plan]').forEach(b => b.onclick = () => {
+    const p = w.plans.find(x => x.id === b.dataset.buyPlan);
+    openPayment('plan', p.id, `${p.name} Plan`, p.price_mmk);
+  });
+  v.querySelectorAll('[data-buy-pkg]').forEach(b => b.onclick = () => {
+    const pk = w.packages.find(x => x.id === b.dataset.buyPkg);
+    openPayment('credits', pk.id, pk.name, pk.price_mmk);
+  });
+}
+const PAY_STYLE = { kbzpay:['K','linear-gradient(135deg,#2563eb,#1e40af)'], wavepay:['W','linear-gradient(135deg,#facc15,#f97316)'], ayapay:['A','linear-gradient(135deg,#dc2626,#991b1b)'] };
+function openPayment(kind, itemId, title, price) {
+  haptic();
+  const methods = state.config.paymentMethods;
+  let method = methods[0], screenshotData = '';
+  const sheet = openSheet(`
+    <h2>${t('payTitle')}</h2>
+    <p class="sub" style="margin-bottom:4px">${esc(title)} · <b style="color:#fde68a">${price.toLocaleString()} MMK</b></p>
+    <label class="fl">${t('payMethod')}</label>
+    <div class="pay-methods">${methods.map((m,i) => `
+      <button class="pay-m ${i===0?'sel':''}" data-method="${m.id}">
+        <span class="dot" style="background:${PAY_STYLE[m.id]?.[1] || '#555'}">${PAY_STYLE[m.id]?.[0] || '₭'}</span>${esc(m.name)}
+      </button>`).join('')}</div>
+    <div class="pay-detail" id="pay-detail"></div>
+    <label class="fl">${t('txnId')}</label>
+    <input class="in" id="pay-txn" placeholder="${esc(t('txnPh'))}" autocomplete="off">
+    <label class="fl">${t('amount')}</label>
+    <input class="in" id="pay-amount" type="number" inputmode="numeric" value="${price}">
+    <label class="fl">${t('screenshot')}</label>
+    <label class="upload" id="pay-upload">${t('chooseImg')}<input type="file" accept="image/png,image/jpeg,image/webp" hidden id="pay-file"></label>
+    <div class="notice" style="margin-top:16px">ℹ️ ${t('payNote')}</div>
+    <button class="btn" id="pay-submit">${t('submitPay')}</button>`);
+  function renderDetail() {
+    sheet.querySelector('#pay-detail').innerHTML = `
+      <div class="k">${esc(method.name)} · ${t('phone')}</div>
+      <div style="display:flex;align-items:center;gap:12px">
+        <div class="phone" style="flex:1">${esc(method.phone)}</div>
+        <button class="copy-btn" id="copy-phone">📋 ${t('copyPhone')}</button>
+      </div>
+      <div class="k" style="margin-top:10px">${t('accName')}</div>
+      <div class="aname">${esc(method.accountName)}</div>`;
+    sheet.querySelector('#copy-phone').onclick = () => copyText(method.phone);
+  }
+  renderDetail();
+  sheet.querySelectorAll('[data-method]').forEach(b => b.onclick = () => {
+    method = methods.find(m => m.id === b.dataset.method); haptic();
+    sheet.querySelectorAll('[data-method]').forEach(x => x.classList.toggle('sel', x === b));
+    renderDetail();
+  });
+  sheet.querySelector('#pay-file').onchange = e => {
+    const file = e.target.files[0]; if (!file) return;
+    if (file.size > 5 * 1024 * 1024) { toast('Max 5MB', 'err'); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      screenshotData = reader.result;
+      sheet.querySelector('#pay-upload').innerHTML = `✅ ${esc(file.name)}<br><img src="${screenshotData}" alt="">`;
+    };
+    reader.readAsDataURL(file);
+  };
+  sheet.querySelector('#pay-submit').onclick = async () => {
+    const btn = sheet.querySelector('#pay-submit');
+    const transactionId = sheet.querySelector('#pay-txn').value.trim();
+    const amountMmk = Number(sheet.querySelector('#pay-amount').value);
+    if (!transactionId || !amountMmk) { toast(t('txnId') + ' + ' + t('amount'), 'err'); return; }
+    btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${t('loading')}`;
+    try {
+      const r = await api('/api/payments', { method:'POST', body:{ kind, itemId, method: method.id, transactionId, amountMmk, screenshot: screenshotData || undefined } });
+      hapticOk(); toast('✅ ' + r.message, 'ok'); closeSheet(); go('wallet');
+    } catch (e) { toast(e.message, 'err'); btn.disabled = false; btn.textContent = t('submitPay'); }
+  };
+}
+async function viewReferral(v) {
+  const r = await api('/api/referral'); state.referral = r;
+  v.innerHTML = `<div class="stagger">
+    <h1 class="page">${t('refTitle')}</h1><p class="sub">${t('refSub')}</p>
+    <div class="ref-hero">
+      <div class="big">🎁</div>
+      <div style="font-size:19px;font-weight:900;line-height:1.55">${t('refReward')} <span style="color:#fde68a">🪙 ${r.rewardPerReferral}</span> ${t('refCredits')}</div>
+      ${r.link ? `<div class="link-box"><span>${esc(r.link)}</span><button class="copy-btn" id="ref-copy">📋 ${t('copyPhone')}</button></div>`
+               : `<div class="notice" style="margin-top:14px;text-align:left">⚙️ ${t('setupNeeded')}: BOT_USERNAME</div>`}
+      <button class="btn" id="ref-invite" style="margin-top:14px" ${r.link ? '' : 'disabled'}>${t('inviteBtn')}</button>
+    </div>
+    <div class="hero-grid" style="margin-top:14px">
+      <div class="stat" style="background:var(--card);border:1px solid var(--border)"><div class="v">${r.totalInvited}</div><div class="k" style="color:var(--muted)">${t('invited')}</div></div>
+      <div class="stat" style="background:var(--card);border:1px solid var(--border)"><div class="v">${r.successful}</div><div class="k" style="color:var(--muted)">${t('successful')}</div></div>
+      <div class="stat" style="background:var(--card);border:1px solid var(--border)"><div class="v">🪙 ${r.earnedCredits}</div><div class="k" style="color:var(--muted)">${t('earned')}</div></div>
+    </div>
+    <div class="section-head"><h2>${t('refHistory')}</h2></div>
+    <div class="card">${r.history.length ? r.history.map(h => `
+      <div class="row"><div class="ri">👤</div>
+        <div class="rt"><b>${esc(h.first_name || h.username || 'Friend')}</b><span>${fmtDate(h.created_at)}</span></div>
+        <span class="amt plus">+${h.credits || 0} 🪙</span></div>`).join('')
+      : `<div class="empty"><span class="ei">📨</span>${t('noTx')}</div>`}</div>
+  </div>`;
+  if (r.link) {
+    $('#ref-copy').onclick = () => copyText(r.link);
+    $('#ref-invite').onclick = () => {
+      haptic();
+      const text = encodeURIComponent('MYANMAR AI HUB — Premium AI Tools 🇲🇲✨');
+      const share = `https://t.me/share/url?url=${encodeURIComponent(r.link)}&text=${text}`;
+      if (tg?.openTelegramLink) tg.openTelegramLink(share); else window.open(share, '_blank');
+    };
+  }
+}
+async function viewProfile(v) {
+  const [me, hist] = await Promise.all([api('/api/me'), api('/api/history')]);
+  state.user = me.user; renderChrome();
+  const u = me.user;
+  v.innerHTML = `<div class="stagger">
+    <h1 class="page">${t('profileTitle')}</h1><p class="sub"></p>
+    <div class="card pad" style="display:flex;gap:15px;align-items:center">
+      <div class="avatar" style="width:64px;height:64px;font-size:27px">${u.photoUrl ? `<img src="${esc(u.photoUrl)}" alt="">` : esc((u.firstName||'M')[0])}</div>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:19px;font-weight:900">${esc(u.firstName || '')} ${esc(u.lastName || '')}</div>
+        <div style="color:var(--muted);font-size:13.5px">${u.username ? '@' + esc(u.username) : ''}</div>
+        <span class="plan-chip ${u.plan.id==='pro'?'pro':''}" style="margin-top:8px">${esc(u.plan.name)} PLAN · 🪙 ${u.balance}</span>
+      </div>
+    </div>
+    <div class="section-head"><h2>⚙️ ${t('settings')}</h2></div>
+    <div class="card pad">
+      <label class="fl" style="margin-top:0">${t('language')}</label>
+      <div class="seg" id="lang-seg">
+        <button data-l="my" class="${u.language==='my'?'on':''}">🇲🇲 မြန်မာ</button>
+        <button data-l="en" class="${u.language==='en'?'on':''}">🇬🇧 English</button>
+      </div>
+      <div style="margin-top:12px">
+        <div class="kv"><span>${t('telegramId')}</span><b>${esc(u.telegramId)}</b></div>
+        <div class="kv"><span>${t('plan')}</span><b>${esc(u.plan.name)}</b></div>
+        <div class="kv" style="border:none"><span>${t('credits')}</span><b>🪙 ${u.balance}</b></div>
+      </div>
+    </div>
+    ${u.isAdmin ? `<button class="btn" id="open-admin" style="margin-top:16px">${t('admin')}</button>` : ''}
+    <div class="section-head"><h2>🕘 ${t('myHistory')}</h2></div>
+    <div class="card">${hist.history.length ? hist.history.map(h => `
+      <div class="row"><div class="ri">${state.tools.find(x => x.id === h.tool_id)?.icon || '✨'}</div>
+        <div class="rt"><b>${esc(h.input.slice(0, 60))}</b><span>${fmtDate(h.created_at)} · -${h.credits_used} 🪙</span></div>
+        <button class="copy-btn" data-copy-hist="${h.id}">📋</button></div>`).join('')
+      : `<div class="empty"><span class="ei">🌟</span>${t('noHistory')}</div>`}</div>
+  </div>`;
+  v.querySelectorAll('#lang-seg button').forEach(b => b.onclick = async () => {
+    haptic();
+    const r = await api('/api/me/language', { method:'POST', body:{ language: b.dataset.l } });
+    state.user = r.user; render();
+  });
+  v.querySelectorAll('[data-copy-hist]').forEach(b => b.onclick = () => {
+    const h = hist.history.find(x => x.id == b.dataset.copyHist);
+    if (h) copyText(h.output);
+  });
+  const adminBtn = $('#open-admin');
+  if (adminBtn) adminBtn.onclick = openAdmin;
+}
+
+// ---------- admin ----------
+async function openAdmin() {
+  haptic();
+  const sheet = openSheet(`<h2>${t('admin')}</h2><p class="sub">${t('loading')}</p><div class="shimmer"><i></i><i style="width:70%"></i><i style="width:85%"></i></div>`);
+  try {
+    const [stats, payments, users] = await Promise.all([
+      api('/api/admin/stats'), api('/api/admin/payments'), api('/api/admin/users')]);
+    sheet.innerHTML = `<div class="grab"></div><h2>${t('admin')}</h2><p class="sub">MYANMAR AI HUB</p>
+      <div class="admin-grid">
+        <div class="stat"><div class="v">${stats.totalUsers}</div><div class="k">Total users</div></div>
+        <div class="stat"><div class="v">${stats.activeToday}</div><div class="k">Active today</div></div>
+        <div class="stat"><div class="v">${stats.totalGenerations}</div><div class="k">AI generations</div></div>
+        <div class="stat"><div class="v">🪙 ${stats.creditsInCirculation}</div><div class="k">Credits in circulation</div></div>
+        <div class="stat"><div class="v">${stats.pendingPayments}</div><div class="k">Pending payments</div></div>
+        <div class="stat"><div class="v">${stats.approvedRevenueMmk.toLocaleString()}</div><div class="k">Approved revenue (MMK)</div></div>
+      </div>
+      <div class="section-head"><h2>🧾 Payment Requests</h2></div>
+      <div class="card">${payments.payments.length ? payments.payments.map(p => `
+        <div class="row" style="align-items:flex-start"><div class="ri">🧾</div>
+          <div class="rt"><b>#${p.id} ${esc(p.item_id)} · ${p.amount_mmk.toLocaleString()} MMK</b>
+          <span>${esc(p.first_name || '')} (${esc(p.telegram_id)})<br>${esc(p.method)} · Txn: ${esc(p.transaction_id)}<br>${fmtDate(p.created_at)}</span>
+          ${p.status === 'pending' ? `<div class="btn-row" style="margin-top:10px">
+            <button class="btn small" data-approve="${p.id}">✅ Approve</button>
+            <button class="btn small danger" data-reject="${p.id}">Reject</button>
+            ${p.screenshot_path ? `<button class="btn small ghost" data-shot="${p.id}">📸</button>` : ''}
+          </div>` : ''}</div>
+          <span class="badge ${p.status}">${p.status.toUpperCase()}</span></div>`).join('')
+        : '<div class="empty">No payments</div>'}</div>
+      <div class="section-head"><h2>👥 Users</h2></div>
+      <input class="in" id="admin-q" placeholder="Search name / username / Telegram ID">
+      <div class="card" id="admin-users" style="margin-top:10px"></div>
+      <div class="section-head"><h2>⚙️ Settings</h2></div>
+      <div class="card pad">
+        <label class="fl" style="margin-top:0">Daily free credits</label>
+        <input class="in" id="set-daily" type="number" value="${stats.settings.dailyFreeCredits}">
+        <label class="fl">Referral reward credits</label>
+        <input class="in" id="set-ref" type="number" value="${stats.settings.referralRewardCredits}">
+        <label class="fl">Welcome credits</label>
+        <input class="in" id="set-welcome" type="number" value="${stats.settings.welcomeCredits}">
+        <label class="fl">Plans (price MMK / credits)</label>
+        ${stats.plans.map(p => `<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+          <b style="width:64px">${esc(p.name)}</b>
+          <input class="in" data-plan-price="${p.id}" type="number" value="${p.price_mmk}">
+          <input class="in" data-plan-credits="${p.id}" type="number" value="${p.credits}"></div>`).join('')}
+        <label class="fl">Credit packages (price MMK / credits)</label>
+        ${stats.packages.map(p => `<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+          <b style="width:64px;font-size:12px">${esc(p.name)}</b>
+          <input class="in" data-pkg-price="${p.id}" type="number" value="${p.price_mmk}">
+          <input class="in" data-pkg-credits="${p.id}" type="number" value="${p.credits}"></div>`).join('')}
+        <label class="fl">AI Tools (on/off · cost · premium)</label>
+        ${stats.tools.map(tool => `<div class="switch-row" style="padding:9px 0">
+          <span>${tool.icon} ${esc(tool.name.en)}</span>
+          <span style="display:flex;gap:7px;align-items:center">
+            <input class="in" style="width:64px;padding:8px" type="number" data-tool-cost="${tool.id}" value="${tool.cost}">
+            <button class="toggle ${tool.enabled ? 'on' : ''}" data-tool-on="${tool.id}" title="enabled"></button>
+            <button class="toggle ${tool.premium ? 'on' : ''}" data-tool-premium="${tool.id}" title="premium"></button>
+          </span></div>`).join('')}
+        <button class="btn" id="admin-save" style="margin-top:16px">💾 Save Settings</button>
+      </div>`;
+    const renderUsers = list => {
+      sheet.querySelector('#admin-users').innerHTML = list.length ? list.map(u => `
+        <div class="row" style="align-items:flex-start"><div class="ri">${u.is_banned ? '🚫' : '👤'}</div>
+          <div class="rt"><b>${esc(u.first_name || '')} ${u.username ? '@' + esc(u.username) : ''}</b>
+          <span>ID ${esc(u.telegram_id)} · 🪙 ${u.balance}</span>
+          <div style="display:flex;gap:7px;margin-top:9px;flex-wrap:wrap">
+            <button class="btn small ghost" data-u-credits="${u.id}">± Credits</button>
+            <button class="btn small ghost" data-u-plan="${u.id}">Plan</button>
+            <button class="btn small ${u.is_banned ? '' : 'danger'}" data-u-ban="${u.id}" data-banned="${u.is_banned}">${u.is_banned ? 'Unban' : 'Ban'}</button>
+          </div></div></div>`).join('') : '<div class="empty">No users</div>';
+      sheet.querySelectorAll('[data-u-credits]').forEach(b => b.onclick = async () => {
+        const amount = prompt('Credits amount (use - to deduct):'); if (!amount) return;
+        try { await api(`/api/admin/users/${b.dataset.uCredits}/credits`, { method:'POST', body:{ amount:Number(amount) } }); toast('✅ Done', 'ok'); openAdmin(); }
+        catch (e) { toast(e.message, 'err'); }
+      });
+      sheet.querySelectorAll('[data-u-plan]').forEach(b => b.onclick = async () => {
+        const planId = prompt('Plan: free / basic / pro'); if (!planId) return;
+        try { await api(`/api/admin/users/${b.dataset.uPlan}/plan`, { method:'POST', body:{ planId: planId.trim().toLowerCase() } }); toast('✅ Done', 'ok'); }
+        catch (e) { toast(e.message, 'err'); }
+      });
+      sheet.querySelectorAll('[data-u-ban]').forEach(b => b.onclick = async () => {
+        try { await api(`/api/admin/users/${b.dataset.uBan}/${b.dataset.banned === '1' ? 'unban' : 'ban'}`, { method:'POST', body:{} }); openAdmin(); }
+        catch (e) { toast(e.message, 'err'); }
+      });
+    };
+    renderUsers(users.users);
+    let qTimer;
+    sheet.querySelector('#admin-q').oninput = e => {
+      clearTimeout(qTimer);
+      qTimer = setTimeout(async () => renderUsers((await api('/api/admin/users?q=' + encodeURIComponent(e.target.value))).users), 300);
+    };
+    sheet.querySelectorAll('[data-approve],[data-reject]').forEach(b => b.onclick = async () => {
+      const action = b.dataset.approve ? 'approve' : 'reject';
+      const id = b.dataset.approve || b.dataset.reject;
+      if (!confirm(`${action} payment #${id}?`)) return;
+      try { await api(`/api/admin/payments/${id}/${action}`, { method:'POST', body:{} }); hapticOk(); toast('✅ ' + action + 'd', 'ok'); openAdmin(); }
+      catch (e) { toast(e.message, 'err'); }
+    });
+    sheet.querySelectorAll('[data-shot]').forEach(b => b.onclick = async () => {
+      try {
+        const r = await fetch(`/api/admin/payments/${b.dataset.shot}/screenshot`, { headers:{ Authorization:'Bearer ' + state.token } });
+        if (!r.ok) throw new Error('No screenshot');
+        const url = URL.createObjectURL(await r.blob());
+        window.open(url, '_blank');
+      } catch (e) { toast(e.message, 'err'); }
+    });
+    sheet.querySelectorAll('.toggle[data-tool-on],.toggle[data-tool-premium]').forEach(b => b.onclick = () => { b.classList.toggle('on'); haptic(); });
+    sheet.querySelector('#admin-save').onclick = async () => {
+      const val = sel => sheet.querySelector(sel)?.value;
+      try {
+        await api('/api/admin/settings', { method:'POST', body:{
+          dailyFreeCredits:Number(val('#set-daily')), referralRewardCredits:Number(val('#set-ref')), welcomeCredits:Number(val('#set-welcome')),
+          plans: stats.plans.map(p => ({ id:p.id, price_mmk:Number(val(`[data-plan-price="${p.id}"]`)), credits:Number(val(`[data-plan-credits="${p.id}"]`)), duration_days:p.duration_days })),
+          packages: stats.packages.map(p => ({ id:p.id, price_mmk:Number(val(`[data-pkg-price="${p.id}"]`)), credits:Number(val(`[data-pkg-credits="${p.id}"]`)) })),
+          tools: stats.tools.map(tool => ({ id:tool.id,
+            cost:Number(val(`[data-tool-cost="${tool.id}"]`)),
+            enabled: sheet.querySelector(`[data-tool-on="${tool.id}"]`).classList.contains('on'),
+            premium: sheet.querySelector(`[data-tool-premium="${tool.id}"]`).classList.contains('on') })),
+        }});
+        state.tools = []; hapticOk(); toast('✅ Saved', 'ok');
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  } catch (e) {
+    sheet.innerHTML = `<div class="grab"></div><div class="empty"><span class="ei">⚠️</span>${esc(e.message)}</div>`;
+  }
+}
+
+// ---------- boot ----------
+function showGate(title, sub, extra = '') {
+  $('#splash').classList.add('gone');
+  $('#app').classList.remove('hidden');
+  $('#topbar').innerHTML = '';
+  $('#bottomnav').innerHTML = '';
+  $('#view').innerHTML = `<div style="padding-top:16dvh" class="stagger">
+    <div class="hero" style="text-align:center;padding:36px 24px">
+      <div style="font-size:58px">✦</div>
+      <div class="name" style="font-size:24px">MYANMAR AI HUB</div>
+      <p style="color:#c7d2fe;line-height:1.75;margin:0 0 18px"><b style="color:#fff">${esc(title)}</b><br>${esc(sub)}</p>
+      ${extra}
+    </div></div>`;
+}
+async function boot() {
+  try {
+    state.config = await api('/api/config');
+    const initData = tg?.initData || '';
+    const startParam = tg?.initDataUnsafe?.start_param || new URLSearchParams(location.search).get('startapp') || '';
+    let authBody = null;
+    if (initData) authBody = { initData, startParam };
+    else if (state.config.devAuth) {
+      let dev = JSON.parse(localStorage.getItem('mah_dev_user') || 'null');
+      if (!dev) {
+        dev = { id: Math.floor(100000 + Math.random() * 900000), first_name: 'Dev User', username: 'devuser', language_code: 'my' };
+        localStorage.setItem('mah_dev_user', JSON.stringify(dev));
+      }
+      authBody = { devUser: dev, startParam };
+    }
+    if (!authBody) {
+      const bot = state.config.botUsername;
+      showGate(t('openTelegram'), t('openTelegramSub'),
+        bot ? `<a class="btn" style="text-decoration:none" href="https://t.me/${esc(bot)}">📨 @${esc(bot)}</a>` : '');
+      return;
+    }
+    const auth = await api('/api/auth/telegram', { method:'POST', body: authBody });
+    state.token = auth.token; localStorage.setItem('mah_token', auth.token);
+    state.user = auth.user;
+    document.documentElement.lang = auth.user.language || 'my';
+    $('#splash').classList.add('gone');
+    $('#app').classList.remove('hidden');
+    await render();
+  } catch (e) {
+    showGate(t('setupNeeded'), e.message);
+  }
+}
+boot();
