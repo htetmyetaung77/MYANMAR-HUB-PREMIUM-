@@ -222,8 +222,8 @@ async function main() {
       && typeof setWebhook.payload.secret_token === 'string' && setWebhook.payload.secret_token.length >= 32);
     check('Startup setChatMenuButton web_app', tgCalls.some(c => c.method === 'setChatMenuButton'
       && c.payload.menu_button.type === 'web_app' && c.payload.menu_button.web_app.url === 'https://myanmar-ai-hub.example.com'));
-    check('Startup setMyCommands /start+/help', tgCalls.some(c => c.method === 'setMyCommands'
-      && c.payload.commands.map(x => x.command).join(',') === 'start,help'));
+    check('Startup setMyCommands /start+/help+/feedback', tgCalls.some(c => c.method === 'setMyCommands'
+      && c.payload.commands.map(x => x.command).join(',') === 'start,help,feedback'));
 
     // --- /start webhook: feature buttons + registration ---
     const webhookSecret = crypto.createHmac('sha256', BOT_TOKEN).update('myanmar-ai-hub-webhook').digest('hex');
@@ -239,13 +239,14 @@ async function main() {
     const start1 = await webhook(startUpdate(555555));
     const welcome = tgSentTo(555555)[0]?.payload;
     const buttons = (welcome?.reply_markup?.inline_keyboard || []).flat();
-    check('/start sends Burmese welcome + 6 feature buttons',
-      start1.status === 200 && welcome.text.includes('မင်္ဂလာပါ') && welcome.text.includes('MYANMAR AI HUB') && buttons.length === 6);
+    check('/start sends Burmese welcome + 7 feature buttons (incl. Feedback)',
+      start1.status === 200 && welcome.text.includes('မင်္ဂလာပါ') && welcome.text.includes('MYANMAR AI HUB') && buttons.length === 7);
     check('Bot welcome has creator credit', welcome.text.includes('Creator by HTET MYET AUNG'));
     check('Feature buttons are web_app deep links',
       buttons.every(b => b.web_app?.url.startsWith('https://myanmar-ai-hub.example.com'))
-      && ['view=tools', 'view=wallet', 'view=plans', 'view=referral', 'view=profile']
-        .every(v => buttons.some(b => b.web_app.url.includes(v))));
+      && ['view=tools', 'view=wallet', 'view=plans', 'view=referral', 'view=profile', 'view=feedback']
+        .every(v => buttons.some(b => b.web_app.url.includes(v)))
+      && buttons.some(b => b.text.includes('Feedback')));
     const botUser = await call('/api/auth/telegram', { method: 'POST', body: { initData: makeInitData({ id: 555555, first_name: 'BotUser555555' }) } });
     check('/start registered user with welcome credits', botUser.status === 200 && botUser.data.user.balance === 10);
     await webhook(startUpdate(555555));
@@ -262,6 +263,11 @@ async function main() {
     const helpBefore = tgSentTo(555555).length;
     const help = await webhook(startUpdate(555555, '/help'));
     check('/help sends feature buttons again', help.status === 200 && tgSentTo(555555).length === helpBefore + 1);
+    const fbCmd = await webhook(startUpdate(555555, '/feedback'));
+    const fbCmdMsg = tgSentTo(555555).at(-1)?.payload;
+    check('/feedback command sends feedback prompt + buttons',
+      fbCmd.status === 200 && fbCmdMsg.text.includes('Feedback')
+      && fbCmdMsg.reply_markup.inline_keyboard.flat().some(b => b.web_app.url.includes('view=feedback')));
     const otherBefore = tgCalls.filter(c => c.method === 'sendMessage').length;
     const other = await webhook(startUpdate(555555, 'hello there'));
     check('Non-command update ignored gracefully',
@@ -269,7 +275,9 @@ async function main() {
 
     // SPA honors ?view= deep links
     const appJs = await (await fetch(base + '/app.js')).text();
-    check('SPA handles view deep links (incl. plans)', appJs.includes('initialView') && appJs.includes('plans-section'));
+    check('SPA handles view deep links (incl. plans + feedback sheet)',
+      appJs.includes('initialView') && appJs.includes('plans-section')
+      && appJs.includes('pendingFeedback') && appJs.includes('openFeedback'));
 
     // --- Admin broadcast ---
     const bcForbidden = await call('/api/admin/broadcast', { method: 'POST', token: t1, body: { message: 'hi' } });
@@ -300,6 +308,78 @@ async function main() {
     check('Statistics 14-day series', s.dailySeries.length === 14
       && s.dailySeries[13].new_users === 5 && s.dailySeries[13].generations === 1
       && s.broadcastRecipients === 5);
+
+    // --- Feedback ---
+    const fbNoAuth = await call('/api/feedback', { method: 'POST', body: { rating: 5 } });
+    check('Feedback requires auth', fbNoAuth.status === 401);
+    const fbEmpty = await call('/api/feedback', { method: 'POST', token: t1, body: {} });
+    check('Feedback needs rating or message', fbEmpty.status === 400);
+    const fbBadRating = await call('/api/feedback', { method: 'POST', token: t1, body: { rating: 6 } });
+    const fbFracRating = await call('/api/feedback', { method: 'POST', token: t1, body: { rating: 2.5 } });
+    check('Feedback rating must be integer 1-5', fbBadRating.status === 400 && fbFracRating.status === 400);
+    const fbBadCat = await call('/api/feedback', { method: 'POST', token: t1, body: { rating: 4, category: 'spam' } });
+    check('Feedback category validated', fbBadCat.status === 400);
+    const fbLong = await call('/api/feedback', { method: 'POST', token: t1, body: { rating: 4, message: 'x'.repeat(1001) } });
+    check('Feedback message max 1000 chars', fbLong.status === 400);
+
+    const adminMsgsBefore = tgSentTo(ADMIN_ID).length;
+    const fb1 = await call('/api/feedback', { method: 'POST', token: t1,
+      body: { rating: 5, category: 'general', message: 'အရမ်းအဆင်ပြေပါတယ် ✨' } });
+    check('Feedback submitted (rating + message)', fb1.status === 201 && fb1.data.id > 0, JSON.stringify(fb1.data));
+    // admin notification is fire-and-forget: poll briefly for it
+    let adminNotify = null;
+    for (let i = 0; i < 50 && !adminNotify; i++) {
+      adminNotify = tgSentTo(ADMIN_ID).slice(adminMsgsBefore)
+        .find(c => c.payload.text.includes('Feedback') && c.payload.text.includes('အရမ်းအဆင်ပြေပါတယ်'));
+      if (!adminNotify) await new Promise(r => setTimeout(r, 100));
+    }
+    check('Admin notified via Telegram (stars/category/user/message)',
+      Boolean(adminNotify) && adminNotify.payload.text.includes('⭐⭐⭐⭐⭐')
+      && adminNotify.payload.text.includes('အထွေထွေ') && adminNotify.payload.text.includes('@htet'));
+
+    const fbMsgOnly = await call('/api/feedback', { method: 'POST', token: user2.data.token,
+      body: { category: 'bug', message: 'Button တစ်ခု နှိပ်မရပါ' } });
+    check('Feedback message-only (no rating) accepted', fbMsgOnly.status === 201);
+
+    // daily limit: user1 already sent 1 today; 4 more ok, 6th rejected
+    let limitOk = true;
+    for (const rating of [4, 3, 5, 4]) {
+      const r = await call('/api/feedback', { method: 'POST', token: t1, body: { rating, category: 'feature' } });
+      if (r.status !== 201) limitOk = false;
+    }
+    const fbOverLimit = await call('/api/feedback', { method: 'POST', token: t1, body: { rating: 5 } });
+    check('Feedback daily limit 5/day', limitOk && fbOverLimit.status === 429, `(${fbOverLimit.status})`);
+
+    const fbForbidden = await call('/api/admin/feedback', { token: t1 });
+    check('Non-admin feedback list forbidden', fbForbidden.status === 403);
+    const fbList = await call('/api/admin/feedback', { token: ta });
+    const fsum = fbList.data.summary || {};
+    check('Admin feedback list + summary',
+      fbList.status === 200 && fbList.data.feedback.length === 6
+      && fsum.total === 6 && fsum.unread === 6 && fsum.averageRating === 4.2
+      && fsum.byRating['5'] === 2 && fsum.byRating['4'] === 2 && fsum.byRating['3'] === 1
+      && fsum.byRating['1'] === 0 && fsum.byRating['2'] === 0,
+      JSON.stringify(fsum));
+    const fbFirst = fbList.data.feedback.find(f => f.id === fb1.data.id);
+    check('Admin feedback row has user info',
+      Boolean(fbFirst) && fbFirst.first_name === 'Htet' && fbFirst.username === 'htet'
+      && String(fbFirst.telegram_id) === '222222' && fbFirst.status === 'new');
+
+    const fbReadForbidden = await call(`/api/admin/feedback/${fb1.data.id}/read`, { method: 'POST', token: t1, body: {} });
+    check('Non-admin mark-read forbidden', fbReadForbidden.status === 403);
+    const fbRead = await call(`/api/admin/feedback/${fb1.data.id}/read`, { method: 'POST', token: ta, body: {} });
+    const fbList2 = await call('/api/admin/feedback', { token: ta });
+    check('Admin mark feedback read',
+      fbRead.status === 200 && fbRead.data.status === 'read'
+      && fbList2.data.summary.unread === 5
+      && fbList2.data.feedback.find(f => f.id === fb1.data.id).status === 'read');
+    const fbRead404 = await call('/api/admin/feedback/999999/read', { method: 'POST', token: ta, body: {} });
+    check('Mark-read unknown feedback 404', fbRead404.status === 404);
+
+    const stFb = await call('/api/admin/statistics', { token: ta });
+    check('Statistics includes feedback summary',
+      stFb.data.feedback?.total === 6 && stFb.data.feedback?.averageRating === 4.2
+      && stFb.data.feedback?.unread === 5, JSON.stringify(stFb.data.feedback));
   } finally {
     if (app) app.kill();
     if (pgProc) pgProc.kill('SIGTERM');

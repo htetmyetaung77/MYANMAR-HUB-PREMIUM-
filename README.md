@@ -30,8 +30,9 @@ KBZPay / WavePay / AYA Pay manual payment verification၊ referral system နဲ
 - 🛡️ Admin Dashboard — stats, payment approve/reject + screenshot ကြည့်ခြင်း, user credit adjust,
   ban/unban, plan ပြောင်းခြင်း, settings/plans/packages/tools ပြင်ဆင်ခြင်း (backend မှာ admin ID စစ်တယ်)
 - 📣 Bot `/start` Feature Buttons — Bot မှာ `/start` (သို့ `/help`) နှိပ်ရင် မြန်မာလို ကြိုဆိုစာနဲ့
-  🚀 Open App / 🛠 AI Tools / 💰 Wallet / 👑 Premium Plans / 🎁 Referral / 👤 Profile button တွေ ပေါ်ပြီး
-  နှိပ်လိုက်ရင် App ရဲ့ သက်ဆိုင်ရာ screen ကို တိုက်ရိုက် ရောက်ပါတယ် (`?view=tools|wallet|plans|referral|profile`)။
+  🚀 Open App / 🛠 AI Tools / 💰 Wallet / 👑 Premium Plans / 🎁 Referral / 👤 Profile / 💬 Feedback ပေးရန်
+  button တွေ ပေါ်ပြီး နှိပ်လိုက်ရင် App ရဲ့ သက်ဆိုင်ရာ screen ကို တိုက်ရိုက် ရောက်ပါတယ်
+  (`?view=tools|wallet|plans|referral|profile|feedback`)။
   `/start ref_xxx` ဆိုရင် referral reward လည်း အလိုအလျောက် ဝင်ပါတယ်
 - 📣 Admin Broadcast — Admin Panel ကနေ user အားလုံးဆီ Bot message ပို့ခြင်း
   (confirm အရင်မေးတယ်၊ အောင်မြင်/မရောက် အရေအတွက် ပြန်ပြတယ်)
@@ -40,9 +41,15 @@ KBZPay / WavePay / AYA Pay manual payment verification၊ referral system နဲ
 - 🌐 မြန်မာ Unicode default + English switcher (Settings/Profile မှာ)
 - ℹ️ Profile မှာ About & Help / FAQ — credits အလုပ်လုပ်ပုံ၊ KBZPay/WavePay/AYA Pay နဲ့ ဝယ်နည်း
   (admin verification), referral နဲ့ support လမ်းညွှန်၊ app version နဲ့ **Creator by HTET MYET AUNG** credit
+- 💬 Feedback — Home နဲ့ Profile မှာ **💬 Feedback ပေးရန်** button ပါပြီး ⭐ rating (1–5)၊
+  category (အထွေထွေ / Bug / Feature အကြံပြု / Payment / အခြား) နဲ့ စာသား (optional) ပို့နိုင်ပါတယ်
+  (တစ်နေ့ အများဆုံး ၅ ကြိမ်)။ ပို့လိုက်တာနဲ့ Admin ဆီ Bot ကနေ အသိပေးစာ တန်းရောက်ပြီး
+  Admin Panel ရဲ့ **💬 Feedback** section မှာ average rating, unread အရေအတွက်နဲ့ feedback စာရင်းကို
+  ကြည့်ပြီး mark-as-read လုပ်နိုင်ပါတယ်။ Bot မှာ `/feedback` command နဲ့ `/start` button တွေထဲက
+  💬 Feedback button ကနေလည်း တိုက်ရိုက် ဝင်နိုင်ပါတယ်
 
 Database tables: `users, user_profiles, subscriptions, plans, credit_balances, credit_transactions,
-ai_generations, payment_requests, referrals, referral_rewards, credit_packages, admin_settings, activity_logs`
+ai_generations, payment_requests, referrals, referral_rewards, credit_packages, admin_settings, activity_logs, feedback`
 
 ## အဆင့်ဆင့် Setup လုပ်နည်း
 
@@ -92,7 +99,7 @@ ALLOW_DEV_AUTH=false
 - `setWebhook` → `WEBAPP_URL/api/telegram/webhook` (secret token နဲ့ ကာကွယ်ထားပြီး
   `TELEGRAM_WEBHOOK_SECRET` မထည့်ရင် BOT_TOKEN ကနေ အလိုအလျောက် ထုတ်ယူပါတယ်)
 - `setChatMenuButton` → Mini App menu button
-- `setMyCommands` → `/start`, `/help`
+- `setMyCommands` → `/start`, `/help`, `/feedback`
 
 ဒါကြောင့် deploy ပြီးတာနဲ့ Bot မှာ `/start` နှိပ်ရင် Feature Button တွေ တန်းပေါ်ပါမယ်။
 (လိုချင်ရင် `npm run set-menu-button` နဲ့ menu button ကို သီးသန့်လည်း ချိတ်လို့ရပါတယ်။)
@@ -105,7 +112,8 @@ npm test
 ```
 Auth, AI generation + credit deduction + idempotency, daily claim, payment submit/approve,
 referral reward, admin-only access, payment account အတိအကျဖြစ်မှု၊ Bot `/start` feature buttons +
-webhook secret + referral deep link, admin broadcast (blocked user အပါအဝင်), statistics aggregates —
+webhook secret + referral deep link, admin broadcast (blocked user အပါအဝင်), statistics aggregates,
+feedback submit/validation/daily limit + admin list/mark-read + Telegram admin notification —
 အားလုံး automated test ပါပါတယ် (Telegram Bot API ကို mock လုပ်ပြီး စစ်ပါတယ်)။
 Test က embedded PostgreSQL အစစ်ကို run ပြီး server restart လုပ်ပြီးနောက် data ကျန်သေးလားပါ စစ်ပါတယ်။
 

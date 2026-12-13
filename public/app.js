@@ -34,7 +34,15 @@ const I18N = {
     openTelegramSub:'သင့် Telegram account နဲ့ လုံခြုံစွာ ဝင်ရောက်ဖို့ Bot ကနေ Mini App ကို ဖွင့်ပေးပါ။',
     setupNeeded:'Setup လိုအပ်နေပါတယ်', close:'ပိတ်မယ်', loading:'ခဏစောင့်ပါ…',
     payMethods:'Payment Methods (ငွေလွှဲနည်းများ)', aboutHelp:'ℹ️ About & Help (အကြောင်းအရာနှင့် အကူအညီ)',
-    version:'Version' },
+    version:'Version',
+    feedbackBtn:'💬 Feedback ပေးရန်', feedbackCardSub:'သုံးရတာ အဆင်ပြေမပြေ ပြောပြပါ ⭐',
+    feedbackTitle:'💬 Feedback ပေးရန်', feedbackSub:'သုံးရတာ အဆင်ပြေမပြေ သိချင်ပါတယ်။ Rating ပေးပြီး အကြံပြုချက်လေး ပြောခဲ့ပါဦး 🙏',
+    feedbackRating:'အဆင်ပြေမှု Rating', feedbackCategory:'အမျိုးအစား',
+    feedbackMsg:'ပြောချင်တာ (ရွေးချယ်နိုင်)', feedbackMsgPh:'ဥပမာ — သုံးရတာ အဆင်ပြေပါတယ် / ဒီ feature လေး ထပ်ထည့်စေချင်ပါတယ်…',
+    feedbackSubmit:'💬 Feedback ပို့မယ်', feedbackSending:'ပို့နေပါတယ်…',
+    feedbackNeed:'⭐ Rating တစ်ခုခု ရွေးပါ (သို့) စာသား ရိုက်ထည့်ပါ',
+    feedbackThanks:'ကျေးဇူးအများကြီး တင်ပါတယ်! 🙏',
+    feedbackThanksSub:'သင့် Feedback ကို လက်ခံရရှိပါပြီ။ ပိုကောင်းအောင် ဆက်လက် ကြိုးစားပါမယ် ✨' },
   en: { home:'Home', tools:'AI Tools', referral:'Referral', wallet:'Wallet', profile:'Profile',
     hello:'Welcome back 👋', credits:'AI Credits', todayGen:'Generated today', todayUsed:'Credits used today',
     featured:'⭐ Featured AI Tools', seeAll:'See all', recent:'🕘 Recent Activity',
@@ -63,7 +71,15 @@ const I18N = {
     admin:'🛡️ Admin Dashboard', openTelegram:'Open this app inside Telegram',
     openTelegramSub:'Open the Mini App from the bot to sign in securely with your Telegram account.',
     setupNeeded:'Setup required', close:'Close', loading:'Please wait…',
-    payMethods:'Payment Methods', aboutHelp:'ℹ️ About & Help', version:'Version' },
+    payMethods:'Payment Methods', aboutHelp:'ℹ️ About & Help', version:'Version',
+    feedbackBtn:'💬 Give Feedback', feedbackCardSub:'Tell us how the app feels to use ⭐',
+    feedbackTitle:'💬 Give Feedback', feedbackSub:'We want to know if the app is convenient to use. Leave a rating and a suggestion 🙏',
+    feedbackRating:'How is your experience?', feedbackCategory:'Category',
+    feedbackMsg:'Your message (optional)', feedbackMsgPh:'e.g. Easy to use / Please add this feature…',
+    feedbackSubmit:'💬 Send Feedback', feedbackSending:'Sending…',
+    feedbackNeed:'Please choose a star rating or write a message',
+    feedbackThanks:'Thank you so much! 🙏',
+    feedbackThanksSub:'We received your feedback and will keep improving ✨' },
 };
 const TOOL_COLORS = [
   ['#3b82f6','#1d4ed8','rgba(59,130,246,.45)'],['#ec4899','#9333ea','rgba(236,72,153,.42)'],
@@ -73,15 +89,17 @@ const TOOL_COLORS = [
   ['#22c55e','#15803d','rgba(34,197,94,.4)'],['#a855f7','#db2777','rgba(168,85,247,.45)'],
 ];
 const state = { config:null, token:localStorage.getItem('mah_token')||'', user:null, view:'home',
-  tools:[], me:null, wallet:null, referral:null, history:null, pendingScroll:null };
-// Deep links from bot feature buttons: ?view=tools|wallet|plans|referral|profile
+  tools:[], me:null, wallet:null, referral:null, history:null, pendingScroll:null, pendingFeedback:false };
+// Deep links from bot feature buttons: ?view=tools|wallet|plans|referral|profile|feedback
 // (also honored via Telegram start_param / ?startapp=). Referral codes
-// (ref_xxx) are not views and fall through to home.
+// (ref_xxx) are not views and fall through to home. view=feedback lands on
+// Home and opens the feedback sheet right after load.
 function initialView() {
   const q = new URLSearchParams(location.search);
   const raw = q.get('view') || q.get('startapp') || tg?.initDataUnsafe?.start_param || '';
   const v = String(raw).replace(/^view[_-]/, '');
   if (v === 'plans') { state.pendingScroll = 'plans-section'; return 'wallet'; }
+  if (v === 'feedback') { state.pendingFeedback = true; return 'home'; }
   return ['home','tools','referral','wallet','profile'].includes(v) ? v : 'home';
 }
 const t = k => (I18N[state.user?.language || 'my'] || I18N.my)[k] || k;
@@ -191,6 +209,7 @@ async function viewHome(v) {
       <button id="q-invite"><span class="qi qi-c">📨</span>${t('referral')}</button>
       <button id="q-topup"><span class="qi qi-d">💳</span>${t('wallet')}</button>
     </div>
+    ${feedbackCardHtml()}
     <div class="section-head"><h2>${t('featured')}</h2><button id="see-all">${t('seeAll')} ›</button></div>
     <div class="tools-grid">${tools.slice(0,4).map(toolCard).join('')}</div>
     <div class="section-head"><h2>${t('recent')}</h2></div>
@@ -203,6 +222,7 @@ async function viewHome(v) {
     ${creatorCredit()}
   </div>`;
   bindTools(v);
+  bindFeedbackButtons(v);
   $('#see-all').onclick = () => go('tools');
   $('#q-tools').onclick = () => go('tools');
   $('#q-invite').onclick = () => go('referral');
@@ -216,6 +236,87 @@ async function claimDaily() {
     state.user.balance = r.balance; hapticOk();
     toast(`🎁 +${r.claimed} credits`, 'ok'); render();
   } catch (e) { toast(e.message, 'err'); }
+}
+// ---------- feedback ----------
+const FEEDBACK_CATS = [
+  ['general', '💬 အထွေထွေ', '💬 General'],
+  ['bug', '🐞 အမှား Bug', '🐞 Bug'],
+  ['feature', '💡 Feature အကြံပြု', '💡 Feature idea'],
+  ['payment', '💳 Payment', '💳 Payment'],
+  ['other', '📌 အခြား', '📌 Other'],
+];
+const STAR_LABELS = {
+  my: ['', '😖 အဆင်မပြေဘူး', '😐 သိပ်မပြေဘူး', '🙂 အသင့်အတင့်', '😊 ကောင်းတယ်', '🤩 အရမ်းကောင်း'],
+  en: ['', '😖 Poor', '😐 Not great', '🙂 Okay', '😊 Good', '🤩 Excellent'],
+};
+const feedbackCardHtml = () => `
+  <button class="feedback-card" data-open-feedback>
+    <span class="fb-icon">💬</span>
+    <span class="fb-text"><b>${t('feedbackBtn')}</b><small>${t('feedbackCardSub')}</small></span>
+    <span class="fb-stars">★★★★★</span><span class="arrow">›</span>
+  </button>`;
+function bindFeedbackButtons(root) {
+  root.querySelectorAll('[data-open-feedback]').forEach(b => b.onclick = () => { haptic(); openFeedback(); });
+}
+function openFeedback() {
+  const lang = state.user?.language || 'my';
+  let rating = 0, category = 'general', busy = false;
+  const sheet = openSheet(`
+    <h2>${t('feedbackTitle')}</h2>
+    <p class="sub" style="margin-bottom:6px">${t('feedbackSub')}</p>
+    <label class="fl">${t('feedbackRating')}</label>
+    <div class="stars" id="fb-stars" role="radiogroup" aria-label="rating">
+      ${[1,2,3,4,5].map(n => `<button data-star="${n}" aria-label="${n} stars">☆</button>`).join('')}
+    </div>
+    <div class="star-label" id="fb-star-label">&nbsp;</div>
+    <label class="fl">${t('feedbackCategory')}</label>
+    <div class="chips" id="fb-cats">
+      ${FEEDBACK_CATS.map(([id, my, en], i) => `<button data-cat="${id}" class="${i===0?'on':''}">${lang==='my'?my:en}</button>`).join('')}
+    </div>
+    <label class="fl">${t('feedbackMsg')}</label>
+    <textarea class="ta" id="fb-msg" maxlength="1000" placeholder="${esc(t('feedbackMsgPh'))}"></textarea>
+    <div class="char-count"><span id="fb-count">0</span> / 1000</div>
+    <button class="btn" id="fb-submit">${t('feedbackSubmit')}</button>`);
+  const paintStars = () => {
+    sheet.querySelectorAll('[data-star]').forEach(b => {
+      const on = Number(b.dataset.star) <= rating;
+      b.textContent = on ? '★' : '☆';
+      b.classList.toggle('on', on);
+    });
+    sheet.querySelector('#fb-star-label').textContent = rating ? STAR_LABELS[lang][rating] : ' ';
+  };
+  sheet.querySelectorAll('[data-star]').forEach(b => b.onclick = () => { rating = Number(b.dataset.star); haptic(); paintStars(); });
+  sheet.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => {
+    category = b.dataset.cat; haptic();
+    sheet.querySelectorAll('[data-cat]').forEach(x => x.classList.toggle('on', x === b));
+  });
+  const msgEl = sheet.querySelector('#fb-msg');
+  msgEl.oninput = () => { sheet.querySelector('#fb-count').textContent = msgEl.value.length; };
+  sheet.querySelector('#fb-submit').onclick = async () => {
+    if (busy) return;
+    const message = msgEl.value.trim();
+    if (!rating && !message) { toast(t('feedbackNeed'), 'err'); return; }
+    busy = true; haptic('medium');
+    const btn = sheet.querySelector('#fb-submit');
+    btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${t('feedbackSending')}`;
+    try {
+      const r = await api('/api/feedback', { method:'POST', body:{ rating: rating || undefined, category, message: message || undefined } });
+      hapticOk();
+      toast('💬 ' + r.message, 'ok');
+      sheet.innerHTML = `<div class="grab"></div>
+        <div style="text-align:center;padding:22px 6px 8px">
+          <div style="font-size:56px">🙏</div>
+          <h2 style="margin:12px 0 8px">${t('feedbackThanks')}</h2>
+          <p class="sub" style="margin-bottom:20px">${t('feedbackThanksSub')}</p>
+          ${rating ? `<div class="stars" style="pointer-events:none">${[1,2,3,4,5].map(n => `<button class="${n<=rating?'on':''}">${n<=rating?'★':'☆'}</button>`).join('')}</div>` : ''}
+          <button class="btn" id="fb-close" style="margin-top:18px">${t('close')}</button>
+        </div>`;
+      sheet.querySelector('#fb-close').onclick = closeSheet;
+    } catch (e) {
+      toast(e.message, 'err');
+      busy = false; btn.disabled = false; btn.textContent = t('feedbackSubmit');
+    }
+  };
 }
 async function viewTools(v) {
   const tools = await loadTools();
@@ -466,6 +567,7 @@ function aboutHelpHtml() {
         ${creatorCredit()}
       </div>
       ${faq.map(([q, a]) => `<details class="faq"><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join('')}
+      <button class="btn" data-open-feedback style="margin-top:14px">${t('feedbackBtn')}</button>
       <label class="fl">${t('payMethods')}</label>
       ${methods}
     </div>`;
@@ -499,6 +601,7 @@ async function viewProfile(v) {
       </div>
     </div>
     ${u.isAdmin ? `<button class="btn" id="open-admin" style="margin-top:16px">${t('admin')}</button>` : ''}
+    ${feedbackCardHtml()}
     ${aboutHelpHtml()}
     <div class="section-head"><h2>🕘 ${t('myHistory')}</h2></div>
     <div class="card">${hist.history.length ? hist.history.map(h => `
@@ -517,6 +620,7 @@ async function viewProfile(v) {
     const h = hist.history.find(x => x.id == b.dataset.copyHist);
     if (h) copyText(h.output);
   });
+  bindFeedbackButtons(v);
   const adminBtn = $('#open-admin');
   if (adminBtn) adminBtn.onclick = openAdmin;
 }
@@ -526,8 +630,12 @@ async function openAdmin() {
   haptic();
   const sheet = openSheet(`<h2>${t('admin')}</h2><p class="sub">${t('loading')}</p><div class="shimmer"><i></i><i style="width:70%"></i><i style="width:85%"></i></div>`);
   try {
-    const [stats, statistics, payments, users] = await Promise.all([
-      api('/api/admin/stats'), api('/api/admin/statistics'), api('/api/admin/payments'), api('/api/admin/users')]);
+    const [stats, statistics, payments, users, feedbackData] = await Promise.all([
+      api('/api/admin/stats'), api('/api/admin/statistics'), api('/api/admin/payments'), api('/api/admin/users'),
+      api('/api/admin/feedback')]);
+    const fbSummary = feedbackData.summary || { total: 0, unread: 0, averageRating: null, byRating: {} };
+    const fbCatLabel = id => (FEEDBACK_CATS.find(c => c[0] === id) || [id, id])[1];
+    const fbStars = n => n ? '★'.repeat(n) + '☆'.repeat(5 - n) : '—';
     const st = statistics;
     const statCard = (v, k) => `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`;
     const chartMax = Math.max(1, ...st.dailySeries.flatMap(d => [d.new_users, d.generations]));
@@ -550,6 +658,23 @@ async function openAdmin() {
         <button class="btn" id="broadcast-send">📣 Broadcast ပို့မယ်</button>
         <div id="broadcast-result"></div>
       </div>
+      <div class="section-head"><h2>💬 Feedback (အကြံပြုချက်များ)</h2></div>
+      <div class="admin-grid">
+        ${statCard(fbSummary.averageRating === null ? '—' : '⭐ ' + fbSummary.averageRating, 'Average rating (ပျမ်းမျှ)')}
+        ${statCard(fbSummary.total, '💬 Total feedback')}
+        ${statCard(fbSummary.unread, '🔴 Unread (မဖတ်ရသေး)')}
+        ${statCard([5,4,3,2,1].map(n => `${n}★:${fbSummary.byRating?.[n] || 0}`).join(' '), 'Rating breakdown')}
+      </div>
+      <div class="card" style="margin-top:11px">${feedbackData.feedback.length ? feedbackData.feedback.map(f => `
+        <div class="row fb-item ${f.status === 'new' ? 'unread' : ''}" style="align-items:flex-start">
+          <div class="ri">💬</div>
+          <div class="rt"><b><span class="fb-stars-sm">${fbStars(f.rating)}</span> ${esc(fbCatLabel(f.category))}</b>
+          <span>${esc([f.first_name, f.last_name].filter(Boolean).join(' ') || 'User')}${f.username ? ' @' + esc(f.username) : ''} · ID ${esc(f.telegram_id)}<br>${fmtDate(f.created_at)}</span>
+          ${f.message ? `<span class="fb-msg">${esc(f.message)}</span>` : ''}
+          ${f.status === 'new' ? `<div style="margin-top:9px"><button class="btn small ghost" data-fb-read="${f.id}">✓ Mark as read (ဖတ်ပြီးပြီ)</button></div>` : ''}
+          </div>
+          <span class="badge ${f.status === 'new' ? 'pending' : 'approved'}">${f.status === 'new' ? 'NEW' : 'READ'}</span></div>`).join('')
+        : '<div class="empty"><span class="ei">💬</span>Feedback မရှိသေးပါ</div>'}</div>
       <div class="section-head"><h2>📊 Statistics (စာရင်းအင်း)</h2></div>
       <div class="admin-grid">
         ${statCard(st.totalUsers, '👥 Total users (စုစုပေါင်း)')}
@@ -688,6 +813,11 @@ async function openAdmin() {
       clearTimeout(qTimer);
       qTimer = setTimeout(async () => renderUsers((await api('/api/admin/users?q=' + encodeURIComponent(e.target.value))).users), 300);
     };
+    sheet.querySelectorAll('[data-fb-read]').forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      try { await api(`/api/admin/feedback/${b.dataset.fbRead}/read`, { method:'POST', body:{} }); hapticOk(); toast('✅ Read', 'ok'); openAdmin(); }
+      catch (e) { toast(e.message, 'err'); b.disabled = false; }
+    });
     sheet.querySelectorAll('[data-approve],[data-reject]').forEach(b => b.onclick = async () => {
       const action = b.dataset.approve ? 'approve' : 'reject';
       const id = b.dataset.approve || b.dataset.reject;
@@ -768,6 +898,7 @@ async function boot() {
     $('#app').classList.remove('hidden');
     state.view = initialView();
     await render();
+    if (state.pendingFeedback) { state.pendingFeedback = false; openFeedback(); }
   } catch (e) {
     showGate(t('setupNeeded'), e.message);
   }

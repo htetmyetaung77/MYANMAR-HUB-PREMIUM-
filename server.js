@@ -37,6 +37,13 @@ const ENV = {
 };
 const CREATOR = 'Creator by HTET MYET AUNG';
 const APP_VERSION = '1.0.0';
+const FEEDBACK_CATEGORIES = {
+  general: 'အထွေထွေ (General)',
+  bug: 'အမှား Bug',
+  feature: 'Feature အကြံပြု',
+  payment: 'Payment',
+  other: 'အခြား (Other)',
+};
 const PAYMENT_METHODS = [
   { id: 'kbzpay', name: 'KBZPay', phone: '09420236393', accountName: 'MG Htet MYET Aung' },
   { id: 'wavepay', name: 'WavePay', phone: '09779944100', accountName: 'Htet Myat Aung' },
@@ -183,6 +190,17 @@ CREATE TABLE IF NOT EXISTS activity_logs(
   action TEXT NOT NULL, details TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS idx_log_created ON activity_logs(created_at DESC);
+CREATE TABLE IF NOT EXISTS feedback(
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  rating INTEGER CHECK(rating IS NULL OR (rating >= 1 AND rating <= 5)),
+  category TEXT NOT NULL DEFAULT 'general'
+    CHECK(category IN ('general','bug','feature','payment','other')),
+  message TEXT,
+  status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','read')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_feedback_user_day ON feedback(user_id, created_at DESC);
 `;
 async function seed(client) {
   const plans = [
@@ -404,7 +422,7 @@ function featureKeyboard() {
       [btn('🚀 Open App / App ဖွင့်မယ်')],
       [btn('🛠 AI Tools', 'tools'), btn('💰 Wallet / Credits', 'wallet')],
       [btn('👑 Premium Plans', 'plans'), btn('🎁 Referral', 'referral')],
-      [btn('👤 Profile', 'profile')],
+      [btn('👤 Profile', 'profile'), btn('💬 Feedback ပေးရန်', 'feedback')],
     ],
   };
 }
@@ -424,7 +442,7 @@ async function handleTelegramWebhook(req, res) {
   try {
     const msg = update.message || update.edited_message;
     const text = String(msg?.text || '').trim();
-    const m = text.match(/^\/(start|help)(?:@\w+)?(?:\s+(\S+))?/i);
+    const m = text.match(/^\/(start|help|feedback)(?:@\w+)?(?:\s+(\S+))?/i);
     if (!msg || !msg.from || !msg.chat || !m) return send(res, 200, { ok: true }); // ignore other updates
     await ensureDb();
     const startParam = m[2] && m[2].startsWith('ref_') ? m[2] : '';
@@ -443,6 +461,9 @@ async function handleTelegramWebhook(req, res) {
       '',
       `🪙 သင့် Credits: ${balance}`,
       '🎁 နေ့တိုင်း Daily Free Credits ရယူဖို့ မမေ့ပါနဲ့။',
+      ...(m[1].toLowerCase() === 'feedback'
+        ? ['', '💬 သုံးရတာ အဆင်ပြေမပြေ သိချင်ပါတယ် — အောက်က 💬 Feedback ပေးရန် button ကို နှိပ်ပြီး rating နဲ့ အကြံပြုချက်လေး ပေးခဲ့ပါဦး ⭐']
+        : []),
       '',
       'အောက်က button တွေကို နှိပ်ပြီး စတင်လိုက်ပါ 👇',
       '',
@@ -458,6 +479,48 @@ async function handleTelegramWebhook(req, res) {
     console.error('Telegram webhook error:', e.message);
     return send(res, 200, { ok: true });
   }
+}
+
+// ---------- feedback ----------
+async function feedbackSummary() {
+  const agg = await one(`SELECT COUNT(*)::int total,
+      COUNT(*) FILTER (WHERE status='new')::int unread,
+      AVG(rating)::float average_rating
+    FROM feedback`);
+  const byRating = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  for (const r of await query('SELECT rating, COUNT(*)::int c FROM feedback WHERE rating IS NOT NULL GROUP BY rating')) {
+    byRating[r.rating] = r.c;
+  }
+  return {
+    total: agg.total,
+    unread: agg.unread,
+    averageRating: agg.average_rating === null ? null : Math.round(agg.average_rating * 100) / 100,
+    byRating,
+  };
+}
+// Fire-and-forget admin notification: a Telegram failure must never fail
+// the user's feedback submission.
+function notifyAdminsOfFeedback(user, fb) {
+  if (!ENV.botToken || !ENV.adminIds.size) return;
+  const stars = fb.rating ? `${'⭐'.repeat(fb.rating)} (${fb.rating}/5)` : 'Rating မပေးထား (no rating)';
+  const who = [user.first_name, user.last_name].filter(Boolean).join(' ') || 'User';
+  const text = [
+    '💬 Feedback အသစ် ရရှိပါတယ်',
+    '',
+    `⭐ Rating: ${stars}`,
+    `🏷️ Category: ${FEEDBACK_CATEGORIES[fb.category] || fb.category}`,
+    `👤 User: ${who}${user.username ? ' (@' + user.username + ')' : ''} · ID ${user.telegram_id}`,
+    '',
+    fb.message || '(စာသား မပါပါ)',
+  ].join('\n');
+  void Promise.allSettled([...ENV.adminIds].map(id =>
+    telegramApi('sendMessage', { chat_id: id, text })))
+    .then(results => {
+      for (const r of results) {
+        if (r.status === 'fulfilled' && !r.value.ok) console.error('Feedback admin notify failed:', r.value.description || r.value.status);
+      }
+    })
+    .catch(e => console.error('Feedback admin notify failed:', e.message));
 }
 
 // ---------- http helpers ----------
@@ -680,6 +743,37 @@ async function api(req, res, url) {
       return send(res, 200, { link, code: user.referral_code, totalInvited: stats.total, successful: stats.total, earnedCredits: earned.c, rewardPerReferral: Number(await getSetting('referral_reward_credits', '20')), history, botConfigured: Boolean(ENV.botUsername) });
     }
 
+    if (p === '/api/feedback' && method === 'POST') {
+      const user = await requireUser(req, res); if (!user) return;
+      const body = await readBody(req);
+      let rating = null;
+      if (body.rating !== undefined && body.rating !== null && body.rating !== '') {
+        rating = Number(body.rating);
+        if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+          return fail(res, 400, 'Rating က 1 ကနေ 5 အတွင်း ဖြစ်ရပါမယ်။ Rating must be a whole number from 1 to 5.');
+        }
+      }
+      const category = body.category === undefined || body.category === '' ? 'general' : String(body.category);
+      if (!Object.prototype.hasOwnProperty.call(FEEDBACK_CATEGORIES, category)) {
+        return fail(res, 400, 'Category မမှန်ပါ။ Invalid feedback category.');
+      }
+      const message = String(body.message || '').trim();
+      if (message.length > 1000) return fail(res, 400, 'စာသား ရှည်လွန်းပါတယ် (အများဆုံး 1000 လုံး)။ Message is too long (max 1000 characters).');
+      if (rating === null && !message) {
+        return fail(res, 400, '⭐ Rating တစ်ခုခု ရွေးပါ (သို့) စာသား ရိုက်ထည့်ပါ။ Please choose a star rating or write a message.');
+      }
+      const today = await one("SELECT COUNT(*)::int c FROM feedback WHERE user_id=$1 AND created_at::date = CURRENT_DATE", [user.id]);
+      if (today.c >= 5) {
+        return fail(res, 429, 'ဒီနေ့အတွက် Feedback ၅ ကြိမ် ပြည့်သွားပါပြီ။ မနက်ဖြန် ထပ်ပို့နိုင်ပါတယ်။ Daily feedback limit reached (5 per day). Please try again tomorrow.');
+      }
+      const row = await one(
+        'INSERT INTO feedback(user_id,rating,category,message) VALUES($1,$2,$3,$4) RETURNING id,rating,category,message,status,created_at',
+        [user.id, rating, category, message || null]);
+      await log(user.id, 'feedback_submitted', { id: row.id, rating, category });
+      notifyAdminsOfFeedback(user, row);
+      return send(res, 201, { id: row.id, message: 'ကျေးဇူးအများကြီး တင်ပါတယ်! 🙏 သင့် Feedback ကို လက်ခံရရှိပါပြီ။ Thank you for your feedback!' });
+    }
+
     // ----- admin -----
     if (p.startsWith('/api/admin/')) {
       const admin = await requireAdmin(req, res); if (!admin) return;
@@ -740,6 +834,7 @@ async function api(req, res, url) {
             approvedRevenueMmk: payments.revenue_mmk, approvedRevenue30dMmk: payments.revenue_30d_mmk,
           },
           subscriptionsByPlan, topTools, dailySeries,
+          feedback: await feedbackSummary(),
           referralCount: await c('SELECT COUNT(*)::int c FROM referrals'),
           referralRewardsIssued: await c('SELECT COALESCE(SUM(credits),0)::int c FROM referral_rewards'),
           broadcastRecipients: await c("SELECT COUNT(*)::int c FROM users WHERE is_banned=0 AND telegram_id <> ''"),
@@ -762,6 +857,20 @@ async function api(req, res, url) {
         }
         await log(admin.id, 'admin_broadcast', { total: recipients.length, sent, failed, length: message.length });
         return send(res, 200, { total: recipients.length, sent, failed });
+      }
+      if (p === '/api/admin/feedback' && method === 'GET') {
+        const rows = await query(`SELECT f.id, f.rating, f.category, f.message, f.status, f.created_at,
+            u.first_name, u.last_name, u.username, u.telegram_id
+          FROM feedback f JOIN users u ON u.id = f.user_id
+          ORDER BY f.id DESC LIMIT 100`);
+        return send(res, 200, { feedback: rows, summary: await feedbackSummary() });
+      }
+      const fbReadMatch = p.match(/^\/api\/admin\/feedback\/(\d+)\/read$/);
+      if (fbReadMatch && method === 'POST') {
+        const row = await one("UPDATE feedback SET status='read' WHERE id=$1 RETURNING id, status", [Number(fbReadMatch[1])]);
+        if (!row) return fail(res, 404, 'Feedback not found');
+        await log(admin.id, 'admin_feedback_read', { feedbackId: row.id });
+        return send(res, 200, { ok: true, id: row.id, status: row.status });
       }
       if (p === '/api/admin/payments' && method === 'GET') {
         const rows = await query(`SELECT pr.id, pr.user_id, pr.kind, pr.item_id, pr.method, pr.transaction_id,
@@ -915,6 +1024,7 @@ async function ensureTelegramBotSetup(fetchImpl = fetch) {
     ['setMyCommands', { commands: [
       { command: 'start', description: '🚀 MYANMAR AI HUB စတင်ရန်' },
       { command: 'help', description: '❓ အကူအညီ / Feature buttons' },
+      { command: 'feedback', description: '💬 Feedback ပေးရန် / အဆင်ပြေမပြေ ပြောရန်' },
     ] }],
   ];
   const results = {};
