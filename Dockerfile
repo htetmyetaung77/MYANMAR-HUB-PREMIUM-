@@ -1,9 +1,10 @@
 FROM node:24-alpine
 WORKDIR /app
-COPY package.json server.js ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+COPY server.js ./
 COPY public ./public
 COPY scripts ./scripts
-RUN mkdir -p data/uploads
-ENV PORT=3000 DATABASE_PATH=/app/data/app.db
+ENV PORT=3000
 EXPOSE 3000
 CMD ["node", "server.js"]

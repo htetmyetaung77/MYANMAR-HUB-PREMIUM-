@@ -8,8 +8,8 @@ KBZPay / WavePay / AYA Pay manual payment verification၊ referral system နဲ
 | အပိုင်း | ရွေးထားတာ | အကြောင်းပြချက် |
 |---|---|---|
 | Frontend | Vanilla HTML/CSS/JS + Telegram Web Apps SDK | Mini App က lightweight ဖြစ်ရမယ်၊ build step မလိုဘဲ မြန်တယ်၊ Android/iOS နှစ်ခုလုံး အလုပ်လုပ်တယ် |
-| Backend | Node.js ≥ 22.5 (zero dependencies) | `npm install` မလိုဘူး၊ deploy လွယ်တယ်၊ API key တွေ server မှာပဲ ရှိတယ် |
-| Database | SQLite (`node:sqlite`, WAL mode) | Persistent၊ transaction support ပါတယ်။ User များလာရင် PostgreSQL ကို migrate လုပ်နိုင်တယ် |
+| Backend | Node.js ≥ 22.5 + `pg` | API key တွေ server မှာပဲ ရှိတယ် |
+| Database | External PostgreSQL (Neon free tier, `DATABASE_URL`) | Data က server အပြင်မှာ ရှိတာမို့ Render free plan restart/redeploy ဖြစ်လည်း user/credits/payment/screenshot မပျောက်ဘူး |
 | AI | OpenAI-compatible Chat Completions API | OpenAI / OpenRouter / အခြား compatible provider အားလုံး သုံးလို့ရတယ် |
 | Auth | Telegram `initData` HMAC validation (server-side) | Client က ပို့တဲ့ user info ကို မယုံဘူး၊ Bot Token နဲ့ signature စစ်ပြီးမှ session ထုတ်ပေးတယ် |
 
@@ -46,7 +46,8 @@ Key မထည့်ရသေးရင် app က fake result မပြဘဲ set
 
 ### ၃။ Local မှာ စမ်းရန်
 ```bash
-cp .env.example .env   # ပြီးရင် .env ထဲက တန်ဖိုးတွေ ဖြည့်ပါ
+npm install
+cp .env.example .env   # ပြီးရင် .env ထဲက တန်ဖိုးတွေ ဖြည့်ပါ (DATABASE_URL အပါအဝင်)
 npm run dev            # ALLOW_DEV_AUTH=true — browser မှာ dev user နဲ့ စမ်းလို့ရတယ်
 # http://localhost:3000 ကို ဖွင့်ပါ
 ```
@@ -56,7 +57,7 @@ npm run dev            # ALLOW_DEV_AUTH=true — browser မှာ dev user န�
 Telegram Mini App က HTTPS URL ပဲ လက်ခံပါတယ်။ ရွေးချယ်စရာများ:
 - **Railway / Render / Fly.io** — repo ချိတ်ပြီး environment variables ထည့်ရုံပဲ (Dockerfile ပါပြီးသား)
 - **VPS** — Node 24 တင်ပြီး `npm start` ကို systemd/pm2 နဲ့ run၊ Nginx + Let's Encrypt နဲ့ HTTPS ခံပါ
-- Persistent volume မှာ `data/` folder ကို mount လုပ်ပါ (SQLite DB + payment screenshots အတွက်)
+- Database အတွက် [Neon](https://neon.tech) free Postgres ဖန်တီးပြီး connection string ကို `DATABASE_URL` အဖြစ် ထည့်ပါ (payment screenshots လည်း DB ထဲမှာပဲ သိမ်းပါတယ်)
 
 Environment variables:
 ```
@@ -69,6 +70,7 @@ SESSION_SECRET=<random string ရှည်ရှည်>
 AI_API_KEY=<AI provider key>
 AI_API_BASE_URL=https://api.openai.com/v1
 AI_MODEL=gpt-4o-mini
+DATABASE_URL=<Neon Postgres connection string>
 ALLOW_DEV_AUTH=false
 ```
 
@@ -86,6 +88,7 @@ npm test
 ```
 Auth, AI generation + credit deduction + idempotency, daily claim, payment submit/approve,
 referral reward, admin-only access, payment account အတိအကျဖြစ်မှု — အားလုံး automated test ပါပါတယ်။
+Test က embedded PostgreSQL အစစ်ကို run ပြီး server restart လုပ်ပြီးနောက် data ကျန်သေးလားပါ စစ်ပါတယ်။
 
 ပြီးရင် Telegram ထဲက bot menu button ကနေ Mini App ကို ဖွင့်ပြီး Android/iOS မှာ စမ်းပါ။
 
@@ -98,28 +101,27 @@ referral reward, admin-only access, payment account အတိအကျဖြစ�
 
 ## Project Structure
 ```
-server.js                  # backend API + database + auth (zero-dependency)
+server.js                  # backend API + PostgreSQL + auth
 public/index.html          # Mini App shell + Telegram SDK
 public/styles.css          # premium dark glassmorphism UI
 public/app.js              # SPA: Home / Tools / Referral / Wallet / Profile / Admin
 scripts/set-menu-button.js # bot menu button setup
-test/smoke.test.js         # end-to-end tests (mock AI provider)
-data/                      # SQLite DB + payment screenshots (runtime)
+test/smoke.test.js         # end-to-end tests (mock AI + embedded PostgreSQL)
 ```
 
 ## Render မှာ Deploy လုပ်နည်း (အဆင့်ဆင့်)
 
-> ⚠️ **အရေးကြီး:** Render **free plan မှာ persistent disk မရပါ**။ ဒီ app က SQLite database နဲ့
-> payment screenshot တွေကို disk ပေါ်မှာ သိမ်းတာမို့ free plan နဲ့ deploy ရင် restart/deploy တိုင်း
-> user, credits, payment မှတ်တမ်းတွေ **ပျောက်သွားပါမယ်**။ `render.yaml` မှာ disk ရတဲ့ အသက်သာဆုံး
-> paid instance (`starter`) ကို ရွေးထားပါတယ်။ စမ်းသပ်ရုံဆိုရင်တော့ free နဲ့ အရင်စမ်းပြီး
-> တကယ်သုံးမှ starter ကို upgrade လုပ်လို့လည်း ရပါတယ် (အဲဒီအခါ disk ထည့်ပါ)။
+> ✅ Render **free plan** နဲ့ deploy လို့ရပါတယ် — data အားလုံး (user, credits, payment မှတ်တမ်း,
+> screenshot) ကို external PostgreSQL (**Neon free tier**) ထဲမှာ သိမ်းတာမို့ server restart/redeploy
+> ဖြစ်လည်း **မပျောက်ပါဘူး**။ အရင် [neon.tech](https://neon.tech) မှာ free project တစ်ခု ဖန်တီးပြီး
+> pooled connection string ကို ကူးထားပါ။
 
 1. Project ကို **GitHub repo** တစ်ခုထဲ push လုပ်ပါ (`.env` မပါစေနဲ့ — `.gitignore` က ကာထားပြီးသား)။
 2. [Render Dashboard](https://dashboard.render.com) → **New +** → **Blueprint**။
 3. GitHub repo ကို connect လုပ်ပါ။ Render က `render.yaml` ကို အလိုအလျောက် ဖတ်ပါမယ်။
 4. Render က တောင်းတဲ့ တန်ဖိုးတွေ ဖြည့်ပါ:
-   - `BOT_TOKEN` — BotFather က token (⚠️ ဒီနေရာမှာပဲ ထည့်ပါ၊ chat/Git ထဲ မထည့်ပါနဲ့)
+   - `DATABASE_URL` — Neon Postgres connection string (⚠️ ဒီနေရာမှာပဲ ထည့်ပါ၊ chat/Git ထဲ မထည့်ပါနဲ့)
+   - `BOT_TOKEN` — BotFather က token
    - `BOT_USERNAME` — ဥပမာ `MyanmarAIHubBot` (@ မပါဘဲ)
    - `ADMIN_TELEGRAM_IDS` — ကိုယ့် Telegram numeric ID
    - `AI_API_KEY` — AI provider key

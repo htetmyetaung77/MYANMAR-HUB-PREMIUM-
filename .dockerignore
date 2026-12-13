@@ -3,3 +3,4 @@ data/
 test/
 *.zip
 .git
+node_modules

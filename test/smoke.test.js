@@ -1,14 +1,18 @@
 'use strict';
-/* End-to-end smoke test: mock AI provider + real app server + temp DB.
+/* End-to-end smoke test: mock AI provider + real app server + real
+   embedded PostgreSQL (devDependency `embedded-postgres`).
    Covers Telegram initData validation, auth, AI generation + credit
-   deduction + idempotency, daily claim, payment submit + admin approval,
-   referral reward, admin-only access, and exact payment account details. */
+   deduction + idempotency, daily claim, payment submit (with screenshot
+   stored in Postgres) + admin approval, referral reward, admin-only
+   access, exact payment account details, and restart persistence:
+   the app server is killed and restarted against the same database and
+   user/credits/history/screenshot must still be there. */
 const http = require('node:http');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 
 const BOT_TOKEN = '123456:test-bot-token';
 const ADMIN_ID = 111111;
@@ -42,15 +46,56 @@ async function main() {
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mah-test-'));
   const port = 18765;
-  const app = spawn('node', ['server.js'], {
-    cwd: path.join(__dirname, '..'),
-    env: { ...process.env, PORT: String(port), BOT_TOKEN, BOT_USERNAME: 'MyanmarAIHubBot',
-      ADMIN_TELEGRAM_IDS: String(ADMIN_ID), SESSION_SECRET: 'test-secret',
-      AI_API_KEY: 'test-key', AI_API_BASE_URL: `http://127.0.0.1:${aiPort}/v1`, AI_MODEL: 'test-model',
-      DATABASE_PATH: path.join(tmp, 'app.db'), ALLOW_DEV_AUTH: 'false' },
-    stdio: ['ignore', 'pipe', 'pipe'],
+  const pgPort = 20000 + Math.floor(Math.random() * 20000);
+
+  // Start a real embedded PostgreSQL. Postgres refuses to run as root, so
+  // when tests run as root (this VM), copy the embedded-postgres binaries to
+  // a world-readable temp dir and run the helper as `nobody`.
+  let pgProc;
+  const helperArgs = [path.join(__dirname, 'pg-helper.js'), String(pgPort), path.join(tmp, 'pgdata')];
+  if (process.getuid && process.getuid() === 0) {
+    const stage = path.join(tmp, 'stage');
+    fs.mkdirSync(path.join(stage, 'node_modules', '@embedded-postgres'), { recursive: true, verbatimSymlinks: true });
+    const nm = path.join(__dirname, '..', 'node_modules');
+    for (const d of fs.readdirSync(nm)) {
+      if (d === '@embedded-postgres') continue;
+      fs.cpSync(path.join(nm, d), path.join(stage, 'node_modules', d), { recursive: true, verbatimSymlinks: true });
+    }
+    for (const d of fs.readdirSync(path.join(nm, '@embedded-postgres'))) {
+      fs.cpSync(path.join(nm, '@embedded-postgres', d), path.join(stage, 'node_modules', '@embedded-postgres', d), { recursive: true, verbatimSymlinks: true });
+    }
+    fs.copyFileSync(path.join(__dirname, 'pg-helper.js'), path.join(stage, 'pg-helper.js'));
+    execFileSync('chmod', ['-R', 'a+rX', stage]);
+    fs.chmodSync(tmp, 0o777);
+    pgProc = spawn('su', ['-s', '/bin/sh', 'nobody', '-c',
+      `HOME=${tmp} node ${path.join(stage, 'pg-helper.js')} ${pgPort} ${path.join(tmp, 'pgdata')}`],
+      { stdio: ['ignore', 'pipe', 'pipe'] });
+  } else {
+    pgProc = spawn('node', helperArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+  await new Promise((resolve, reject) => {
+    let out = '';
+    pgProc.stdout.on('data', d => { out += d; if (out.includes('READY')) resolve(); });
+    pgProc.stderr.on('data', d => process.stderr.write('[pg] ' + d));
+    pgProc.on('exit', code => reject(new Error('embedded postgres exited early: ' + code)));
+    setTimeout(() => reject(new Error('embedded postgres start timeout')), 120000);
   });
-  app.stderr.on('data', d => process.stderr.write('[app] ' + d));
+  const databaseUrl = `postgresql://postgres:test-password@127.0.0.1:${pgPort}/mah_test`;
+
+  let app;
+  const spawnApp = () => {
+    app = spawn('node', ['server.js'], {
+      cwd: path.join(__dirname, '..'),
+      env: { ...process.env, PORT: String(port), BOT_TOKEN, BOT_USERNAME: 'MyanmarAIHubBot',
+        ADMIN_TELEGRAM_IDS: String(ADMIN_ID), SESSION_SECRET: 'test-secret',
+        AI_API_KEY: 'test-key', AI_API_BASE_URL: `http://127.0.0.1:${aiPort}/v1`, AI_MODEL: 'test-model',
+        DATABASE_URL: databaseUrl, ALLOW_DEV_AUTH: 'false' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    app.stderr.on('data', d => process.stderr.write('[app] ' + d));
+    return app;
+  };
+  spawnApp();
   const base = `http://127.0.0.1:${port}`;
   const call = async (p, { method = 'GET', token, body } = {}) => {
     const r = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
@@ -58,7 +103,12 @@ async function main() {
     return { status: r.status, data: await r.json().catch(() => ({})) };
   };
   try {
-    for (let i = 0; i < 50; i++) { try { await fetch(base + '/api/config'); break; } catch { await new Promise(r => setTimeout(r, 200)); } }
+    let healthy = false;
+    for (let i = 0; i < 100; i++) {
+      try { const h = await fetch(base + '/api/health'); if (h.ok && (await h.json()).ok) { healthy = true; break; } } catch {}
+      await new Promise(r => setTimeout(r, 200));
+    }
+    check('Health ok with Postgres connected', healthy);
 
     const cfg = await call('/api/config');
     const pm = Object.fromEntries(cfg.data.paymentMethods.map(m => [m.id, m]));
@@ -99,7 +149,8 @@ async function main() {
     check('Referral reward credited (+20)', me1.data.user.balance === 34, `(balance=${me1.data.user.balance})`);
 
     // payment flow
-    const pay = await call('/api/payments', { method: 'POST', token: t1, body: { kind: 'credits', itemId: 'credits-100', method: 'kbzpay', transactionId: 'TXN123456', amountMmk: 3000 } });
+    const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const pay = await call('/api/payments', { method: 'POST', token: t1, body: { kind: 'credits', itemId: 'credits-100', method: 'kbzpay', transactionId: 'TXN123456', amountMmk: 3000, screenshot: 'data:image/png;base64,' + pngB64 } });
     check('Payment submitted pending', pay.status === 201 && pay.data.status === 'pending');
     const payDup = await call('/api/payments', { method: 'POST', token: t1, body: { kind: 'credits', itemId: 'credits-100', method: 'kbzpay', transactionId: 'TXN123456', amountMmk: 3000 } });
     check('Duplicate transaction rejected', payDup.status === 409);
@@ -116,8 +167,36 @@ async function main() {
     check('Generation history saved', hist.data.history.length === 1);
     const home = await fetch(base + '/');
     check('Web app serves', home.status === 200 && (await home.text()).includes('MYANMAR AI HUB'));
+
+    const shot = await fetch(`${base}/api/admin/payments/${pay.data.id}/screenshot`, { headers: { Authorization: 'Bearer ' + ta } });
+    const shotBytes = Buffer.from(await shot.arrayBuffer());
+    check('Payment screenshot served from Postgres', shot.status === 200 && shotBytes.equals(Buffer.from(pngB64, 'base64')));
+
+    // --- restart persistence: kill the app server, restart against same DB ---
+    app.kill();
+    await new Promise(r => app.on('exit', r));
+    spawnApp();
+    let healthy2 = false;
+    for (let i = 0; i < 100; i++) {
+      try { const h = await fetch(base + '/api/health'); if (h.ok && (await h.json()).ok) { healthy2 = true; break; } } catch {}
+      await new Promise(r => setTimeout(r, 200));
+    }
+    check('Health ok after restart', healthy2);
+    const meAfter = await call('/api/me', { token: t1 });
+    check('User + credits survive restart', meAfter.status === 200 && meAfter.data.user.balance === 134, `(balance=${meAfter.data.user?.balance})`);
+    const histAfter = await call('/api/history', { token: t1 });
+    check('History survives restart', histAfter.data.history.length === 1);
+    const shotAfter = await fetch(`${base}/api/admin/payments/${pay.data.id}/screenshot`, { headers: { Authorization: 'Bearer ' + ta } });
+    const shotAfterBytes = Buffer.from(await shotAfter.arrayBuffer());
+    check('Screenshot survives restart', shotAfter.status === 200 && shotAfterBytes.equals(Buffer.from(pngB64, 'base64')));
+    const statsAfter = await call('/api/admin/stats', { token: ta });
+    check('Admin stats survive restart', statsAfter.data.totalUsers === 3 && statsAfter.data.approvedRevenueMmk === 3000);
   } finally {
-    app.kill(); ai.close(); fs.rmSync(tmp, { recursive: true, force: true });
+    if (app) app.kill();
+    if (pgProc) pgProc.kill('SIGTERM');
+    ai.close();
+    await new Promise(r => setTimeout(r, 1500));
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
   console.log(failures ? `\n${failures} FAILURE(S)` : '\nALL TESTS PASSED ✅');
   process.exit(failures ? 1 : 0);

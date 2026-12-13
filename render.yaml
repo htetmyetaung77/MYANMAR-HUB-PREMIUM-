@@ -8,20 +8,15 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    # FREE plan for testing (user chose this on 2026-12-13 to avoid adding a
-    # payment card). No persistent disk on free: the SQLite database and
-    # payment screenshots live in /tmp and are LOST on every restart/deploy.
-    # For production, switch plan back to `starter`, add a disk mounted at
-    # /var/data, and point DATA_DIR/DATABASE_PATH there.
+    # FREE plan (no payment card). The web service itself may restart/sleep,
+    # but all data (users, credits, payments, screenshots) lives in external
+    # PostgreSQL (DATABASE_URL, e.g. a free Neon database), so nothing is
+    # lost on restart or redeploy.
     plan: free
     region: singapore
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
-      - key: DATA_DIR
-        value: /tmp/data
-      - key: DATABASE_PATH
-        value: /tmp/data/app.db
       - key: ALLOW_DEV_AUTH
         value: "false"
       - key: SESSION_SECRET
@@ -31,6 +26,10 @@ services:
       - key: AI_MODEL
         value: gpt-4o-mini
       # --- filled in by you in the Render dashboard ---
+      # DATABASE_URL: connection string of a free Neon Postgres database
+      # (https://neon.tech -> create project -> copy the pooled connection string)
+      - key: DATABASE_URL
+        sync: false
       - key: BOT_TOKEN
         sync: false
       - key: BOT_USERNAME
