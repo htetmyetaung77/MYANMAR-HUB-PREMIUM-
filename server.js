@@ -32,7 +32,11 @@ const ENV = {
   databaseUrl: process.env.DATABASE_URL || '',
   allowDevAuth: process.env.ALLOW_DEV_AUTH === 'true',
   webappUrl: process.env.WEBAPP_URL || '',
+  telegramApiBase: (process.env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').replace(/\/$/, ''),
+  telegramWebhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET || '',
 };
+const CREATOR = 'Creator by HTET MYET AUNG';
+const APP_VERSION = '1.0.0';
 const PAYMENT_METHODS = [
   { id: 'kbzpay', name: 'KBZPay', phone: '09420236393', accountName: 'MG Htet MYET Aung' },
   { id: 'wavepay', name: 'WavePay', phone: '09779944100', accountName: 'Htet Myat Aung' },
@@ -368,6 +372,94 @@ async function publicUser(user) {
   };
 }
 
+// ---------- Telegram bot (webhook /start buttons, broadcast) ----------
+const effectiveWebappUrl = () => (ENV.webappUrl || process.env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '');
+// Webhook secret: explicit env wins; otherwise derive deterministically
+// from BOT_TOKEN so no extra setup is needed. Never logged or returned.
+function webhookSecret() {
+  if (ENV.telegramWebhookSecret) return ENV.telegramWebhookSecret;
+  if (!ENV.botToken) return '';
+  return crypto.createHmac('sha256', ENV.botToken).update('myanmar-ai-hub-webhook').digest('hex');
+}
+async function telegramApi(method, payload, fetchImpl = fetch) {
+  if (!ENV.botToken) return { ok: false, description: 'BOT_TOKEN not configured' };
+  try {
+    const r = await fetchImpl(`${ENV.telegramApiBase}/bot${ENV.botToken}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await r.json().catch(() => ({}));
+    return { ok: Boolean(data.ok), status: r.status, description: data.description, result: data.result };
+  } catch (e) {
+    return { ok: false, description: e.message };
+  }
+}
+function featureKeyboard() {
+  const base = effectiveWebappUrl();
+  const btn = (text, view) => ({ text, web_app: { url: view ? `${base}/?view=${view}` : `${base}/` } });
+  return {
+    inline_keyboard: [
+      [btn('🚀 Open App / App ဖွင့်မယ်')],
+      [btn('🛠 AI Tools', 'tools'), btn('💰 Wallet / Credits', 'wallet')],
+      [btn('👑 Premium Plans', 'plans'), btn('🎁 Referral', 'referral')],
+      [btn('👤 Profile', 'profile')],
+    ],
+  };
+}
+async function handleTelegramWebhook(req, res) {
+  // Not configured yet: acknowledge so Telegram does not retry forever.
+  if (!ENV.botToken || !/^https:\/\//i.test(effectiveWebappUrl())) {
+    return send(res, 200, { ok: true, skipped: 'Telegram bot not configured (BOT_TOKEN / WEBAPP_URL)' });
+  }
+  const expected = webhookSecret();
+  const given = String(req.headers['x-telegram-bot-api-secret-token'] || '');
+  const a = Buffer.from(expected), b = Buffer.from(given);
+  if (!expected || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return fail(res, 401, 'Invalid webhook secret');
+  }
+  let update;
+  try { update = await readBody(req); } catch { return send(res, 200, { ok: true }); }
+  try {
+    const msg = update.message || update.edited_message;
+    const text = String(msg?.text || '').trim();
+    const m = text.match(/^\/(start|help)(?:@\w+)?(?:\s+(\S+))?/i);
+    if (!msg || !msg.from || !msg.chat || !m) return send(res, 200, { ok: true }); // ignore other updates
+    await ensureDb();
+    const startParam = m[2] && m[2].startsWith('ref_') ? m[2] : '';
+    const user = await upsertUser(msg.from, startParam);
+    if (user.is_banned) {
+      await telegramApi('sendMessage', { chat_id: msg.chat.id, text: '🚫 သင့် account ကို ပိတ်ထားပါတယ်။ Admin ကို ဆက်သွယ်ပါ။' });
+      return send(res, 200, { ok: true });
+    }
+    const balance = await getBalance(user.id);
+    const name = msg.from.first_name ? ` ${msg.from.first_name}` : '';
+    const welcome = [
+      `မင်္ဂလာပါ${name} 👋`,
+      '',
+      '✨ MYANMAR AI HUB မှ ကြိုဆိုပါတယ် ✨',
+      'Facebook Caption, TikTok Script, Marketing စတဲ့ AI Tool ၁၀ မျိုးကို မြန်မာ / English နှစ်မျိုးလုံးနဲ့ သုံးလို့ရပါတယ်။',
+      '',
+      `🪙 သင့် Credits: ${balance}`,
+      '🎁 နေ့တိုင်း Daily Free Credits ရယူဖို့ မမေ့ပါနဲ့။',
+      '',
+      'အောက်က button တွေကို နှိပ်ပြီး စတင်လိုက်ပါ 👇',
+      '',
+      `✨ ${CREATOR}`,
+    ].join('\n');
+    const sent = await telegramApi('sendMessage', {
+      chat_id: msg.chat.id, text: welcome, reply_markup: featureKeyboard(),
+    });
+    if (!sent.ok) console.error('Telegram welcome message failed:', sent.description || sent.status);
+    return send(res, 200, { ok: true });
+  } catch (e) {
+    // Always 200 after auth so Telegram does not hammer retries; log only.
+    console.error('Telegram webhook error:', e.message);
+    return send(res, 200, { ok: true });
+  }
+}
+
 // ---------- http helpers ----------
 function send(res, status, body) {
   const data = JSON.stringify(body);
@@ -448,11 +540,12 @@ async function api(req, res, url) {
         botUsername: ENV.botUsername, devAuth: ENV.allowDevAuth,
         aiConfigured: Boolean(ENV.aiKey), telegramConfigured: Boolean(ENV.botToken),
         databaseConfigured: Boolean(ENV.databaseUrl),
-        paymentMethods: PAYMENT_METHODS,
+        paymentMethods: PAYMENT_METHODS, creator: CREATOR, appVersion: APP_VERSION,
         dailyFreeCredits: Number(await getSetting('daily_free_credits', '5')),
         referralRewardCredits: Number(await getSetting('referral_reward_credits', '20')),
       });
     }
+    if (p === '/api/telegram/webhook' && method === 'POST') return handleTelegramWebhook(req, res);
     await ensureDb();
     if (p === '/api/auth/telegram' && method === 'POST') {
       if (!rateLimit('auth:' + req.socket.remoteAddress, 30, 60000)) return fail(res, 429, 'Too many attempts');
@@ -598,12 +691,77 @@ async function api(req, res, url) {
           totalGenerations: await oneCount('SELECT COUNT(*)::int c FROM ai_generations'),
           creditsInCirculation: await oneCount('SELECT COALESCE(SUM(balance),0)::int c FROM credit_balances'),
           pendingPayments: await oneCount("SELECT COUNT(*)::int c FROM payment_requests WHERE status='pending'"),
+          broadcastRecipients: await oneCount("SELECT COUNT(*)::int c FROM users WHERE is_banned=0 AND telegram_id <> ''"),
           approvedRevenueMmk: await oneCount("SELECT COALESCE(SUM(amount_mmk),0)::int c FROM payment_requests WHERE status='approved'"),
           settings: { dailyFreeCredits: Number(await getSetting('daily_free_credits', '5')), referralRewardCredits: Number(await getSetting('referral_reward_credits', '20')), welcomeCredits: Number(await getSetting('welcome_credits', '10')) },
           plans: await query('SELECT * FROM plans ORDER BY price_mmk'),
           packages: await query('SELECT * FROM credit_packages ORDER BY price_mmk'),
           tools: (await getTools()).map(({ prompt, ...t }) => t),
         });
+      }
+      if (p === '/api/admin/statistics' && method === 'GET') {
+        const c = async (sql, params = []) => (await one(sql, params)).c;
+        const [payments, subscriptionsByPlan, topTools, dailySeries] = await Promise.all([
+          one(`SELECT
+            COUNT(*) FILTER (WHERE status='pending')::int pending,
+            COUNT(*) FILTER (WHERE status='approved')::int approved,
+            COUNT(*) FILTER (WHERE status='rejected')::int rejected,
+            COALESCE(SUM(amount_mmk) FILTER (WHERE status='approved'),0)::int revenue_mmk,
+            COALESCE(SUM(amount_mmk) FILTER (WHERE status='approved'
+              AND COALESCE(reviewed_at,created_at) >= now() - interval '30 days'),0)::int revenue_30d_mmk
+            FROM payment_requests`),
+          query(`SELECT p.id plan_id, p.name, COUNT(s.id)::int users
+            FROM plans p LEFT JOIN subscriptions s
+              ON s.plan_id=p.id AND s.status='active' AND (s.expires_at IS NULL OR s.expires_at > now())
+            GROUP BY p.id, p.name, p.price_mmk ORDER BY p.price_mmk`),
+          query(`SELECT tool_id, COUNT(*)::int generations FROM ai_generations
+            GROUP BY tool_id ORDER BY generations DESC, tool_id LIMIT 5`),
+          query(`SELECT to_char(d.dt,'YYYY-MM-DD') date,
+              COALESCE(u.new_users,0)::int new_users,
+              COALESCE(g.generations,0)::int generations
+            FROM generate_series(CURRENT_DATE - interval '13 days', CURRENT_DATE, interval '1 day') AS d(dt)
+            LEFT JOIN (SELECT created_at::date dt, COUNT(*)::int new_users FROM users GROUP BY 1) u ON u.dt = d.dt::date
+            LEFT JOIN (SELECT created_at::date dt, COUNT(*)::int generations FROM ai_generations GROUP BY 1) g ON g.dt = d.dt::date
+            ORDER BY d.dt`),
+        ]);
+        return send(res, 200, {
+          totalUsers: await c('SELECT COUNT(*)::int c FROM users'),
+          newUsersToday: await c('SELECT COUNT(*)::int c FROM users WHERE created_at::date = CURRENT_DATE'),
+          newUsers7d: await c("SELECT COUNT(*)::int c FROM users WHERE created_at >= now() - interval '7 days'"),
+          newUsers30d: await c("SELECT COUNT(*)::int c FROM users WHERE created_at >= now() - interval '30 days'"),
+          activeUsers7d: await c("SELECT COUNT(DISTINCT user_id)::int c FROM ai_generations WHERE created_at >= now() - interval '7 days'"),
+          totalGenerations: await c('SELECT COUNT(*)::int c FROM ai_generations'),
+          generationsToday: await c('SELECT COUNT(*)::int c FROM ai_generations WHERE created_at::date = CURRENT_DATE'),
+          creditsIssued: await c('SELECT COALESCE(SUM(amount),0)::int c FROM credit_transactions WHERE amount > 0'),
+          creditsSpent: await c('SELECT COALESCE(-SUM(amount),0)::int c FROM credit_transactions WHERE amount < 0'),
+          creditsInCirculation: await c('SELECT COALESCE(SUM(balance),0)::int c FROM credit_balances'),
+          payments: {
+            pending: payments.pending, approved: payments.approved, rejected: payments.rejected,
+            approvedRevenueMmk: payments.revenue_mmk, approvedRevenue30dMmk: payments.revenue_30d_mmk,
+          },
+          subscriptionsByPlan, topTools, dailySeries,
+          referralCount: await c('SELECT COUNT(*)::int c FROM referrals'),
+          referralRewardsIssued: await c('SELECT COALESCE(SUM(credits),0)::int c FROM referral_rewards'),
+          broadcastRecipients: await c("SELECT COUNT(*)::int c FROM users WHERE is_banned=0 AND telegram_id <> ''"),
+        });
+      }
+      if (p === '/api/admin/broadcast' && method === 'POST') {
+        if (!ENV.botToken) return fail(res, 503, 'Telegram is not configured yet. Admin: set BOT_TOKEN in server environment variables.', 'SETUP_REQUIRED');
+        const body = await readBody(req);
+        const message = String(body.message || '').trim();
+        if (!message) return fail(res, 400, 'Broadcast message is empty. စာသားရိုက်ထည့်ပါ။');
+        if (message.length > 4000) return fail(res, 400, 'Broadcast message is too long (max 4000 characters).');
+        const recipients = await query("SELECT telegram_id FROM users WHERE is_banned=0 AND telegram_id <> '' ORDER BY id");
+        let sent = 0, failed = 0;
+        const BATCH = 20;
+        for (let i = 0; i < recipients.length; i += BATCH) {
+          const results = await Promise.all(recipients.slice(i, i + BATCH).map(r =>
+            telegramApi('sendMessage', { chat_id: r.telegram_id, text: message })));
+          for (const r of results) { if (r.ok) sent++; else failed++; }
+          if (i + BATCH < recipients.length) await new Promise(r => setTimeout(r, 1100)); // ~20 msg/sec, under Telegram limits
+        }
+        await log(admin.id, 'admin_broadcast', { total: recipients.length, sent, failed, length: message.length });
+        return send(res, 200, { total: recipients.length, sent, failed });
       }
       if (p === '/api/admin/payments' && method === 'GET') {
         const rows = await query(`SELECT pr.id, pr.user_id, pr.kind, pr.item_id, pr.method, pr.transaction_id,
@@ -741,8 +899,37 @@ const server = http.createServer(async (req, res) => {
   res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
   res.end(fs.readFileSync(file));
 });
+// ---------- Telegram bot self-setup ----------
+// The server already holds BOT_TOKEN (Render env), so on startup it
+// configures the bot itself via the Bot API: webhook (for /start feature
+// buttons), chat menu button (Mini App), and /start + /help commands —
+// no manual BotFather steps for the owner. Fire-and-forget: a Telegram
+// outage must never block or crash startup. Idempotent, so running it
+// on every boot (incl. free-plan wake-ups) is harmless.
+async function ensureTelegramBotSetup(fetchImpl = fetch) {
+  const url = effectiveWebappUrl();
+  if (!ENV.botToken || !/^https:\/\//i.test(url)) return { skipped: true };
+  const calls = [
+    ['setWebhook', { url: `${url}/api/telegram/webhook`, secret_token: webhookSecret(), allowed_updates: ['message'] }],
+    ['setChatMenuButton', { menu_button: { type: 'web_app', text: 'MYANMAR AI HUB', web_app: { url } } }],
+    ['setMyCommands', { commands: [
+      { command: 'start', description: '🚀 MYANMAR AI HUB စတင်ရန်' },
+      { command: 'help', description: '❓ အကူအညီ / Feature buttons' },
+    ] }],
+  ];
+  const results = {};
+  for (const [method, payload] of calls) {
+    const r = await telegramApi(method, payload, fetchImpl);
+    results[method] = r.ok;
+    if (r.ok) console.log(`Telegram ${method} ok`);
+    else console.error(`Telegram ${method} failed:`, r.description || r.status);
+  }
+  return results;
+}
+const ensureTelegramMenuButton = ensureTelegramBotSetup; // backwards-compatible alias
 if (require.main === module) {
   server.listen(ENV.port, () => console.log(`MYANMAR AI HUB running on http://localhost:${ENV.port} (devAuth=${ENV.allowDevAuth})`));
   initDb();
+  ensureTelegramBotSetup();
 }
-module.exports = { server, pool, initDb, verifyTelegramInitData };
+module.exports = { server, pool, initDb, verifyTelegramInitData, ensureTelegramMenuButton, ensureTelegramBotSetup };

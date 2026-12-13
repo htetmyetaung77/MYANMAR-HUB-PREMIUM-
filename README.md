@@ -1,5 +1,7 @@
 # MYANMAR AI HUB 🇲🇲✨
 
+**Creator by HTET MYET AUNG** ✨
+
 Premium **Telegram Mini App + Web App** — AI tools ၁၀ မျိုး၊ credits/wallet၊ subscription plans၊
 KBZPay / WavePay / AYA Pay manual payment verification၊ referral system နဲ့ admin dashboard အပြည့်အစုံ။
 
@@ -27,7 +29,17 @@ KBZPay / WavePay / AYA Pay manual payment verification၊ referral system နဲ
 - 🎁 Referral — `https://t.me/<bot>?startapp=ref_xxx` deep link, self-referral/duplicate ကာကွယ်ထားပြီး
 - 🛡️ Admin Dashboard — stats, payment approve/reject + screenshot ကြည့်ခြင်း, user credit adjust,
   ban/unban, plan ပြောင်းခြင်း, settings/plans/packages/tools ပြင်ဆင်ခြင်း (backend မှာ admin ID စစ်တယ်)
+- 📣 Bot `/start` Feature Buttons — Bot မှာ `/start` (သို့ `/help`) နှိပ်ရင် မြန်မာလို ကြိုဆိုစာနဲ့
+  🚀 Open App / 🛠 AI Tools / 💰 Wallet / 👑 Premium Plans / 🎁 Referral / 👤 Profile button တွေ ပေါ်ပြီး
+  နှိပ်လိုက်ရင် App ရဲ့ သက်ဆိုင်ရာ screen ကို တိုက်ရိုက် ရောက်ပါတယ် (`?view=tools|wallet|plans|referral|profile`)။
+  `/start ref_xxx` ဆိုရင် referral reward လည်း အလိုအလျောက် ဝင်ပါတယ်
+- 📣 Admin Broadcast — Admin Panel ကနေ user အားလုံးဆီ Bot message ပို့ခြင်း
+  (confirm အရင်မေးတယ်၊ အောင်မြင်/မရောက် အရေအတွက် ပြန်ပြတယ်)
+- 📊 Admin Statistics — user အသစ် (ဒီနေ့/7d/30d), active users, generations, credits issued/spent,
+  payment/revenue, plan အလိုက် subscribers, referral, Top 5 AI tools နဲ့ ၁၄ ရက် bar chart
 - 🌐 မြန်မာ Unicode default + English switcher (Settings/Profile မှာ)
+- ℹ️ Profile မှာ About & Help / FAQ — credits အလုပ်လုပ်ပုံ၊ KBZPay/WavePay/AYA Pay နဲ့ ဝယ်နည်း
+  (admin verification), referral နဲ့ support လမ်းညွှန်၊ app version နဲ့ **Creator by HTET MYET AUNG** credit
 
 Database tables: `users, user_profiles, subscriptions, plans, credit_balances, credit_transactions,
 ai_generations, payment_requests, referrals, referral_rewards, credit_packages, admin_settings, activity_logs`
@@ -74,11 +86,16 @@ DATABASE_URL=<Neon Postgres connection string>
 ALLOW_DEV_AUTH=false
 ```
 
-### ၅။ Bot Menu Button ချိတ်ပါ
-```bash
-npm run set-menu-button
-```
-ဒါမှမဟုတ် BotFather မှာ `/setmenubutton` → bot ရွေး → Web App URL ထည့်ပါ။
+### ၅။ Bot ကို အလိုအလျောက် Setup လုပ်ခြင်း (Webhook + Menu Button + Commands)
+`BOT_TOKEN` နဲ့ `WEBAPP_URL` (HTTPS) ထည့်ထားရင် server စတင်တိုင်း Bot API ကနေ
+**အလိုအလျောက်** လုပ်ပေးပါတယ် — BotFather မှာ ဘာမှ လုပ်စရာ မလိုပါ:
+- `setWebhook` → `WEBAPP_URL/api/telegram/webhook` (secret token နဲ့ ကာကွယ်ထားပြီး
+  `TELEGRAM_WEBHOOK_SECRET` မထည့်ရင် BOT_TOKEN ကနေ အလိုအလျောက် ထုတ်ယူပါတယ်)
+- `setChatMenuButton` → Mini App menu button
+- `setMyCommands` → `/start`, `/help`
+
+ဒါကြောင့် deploy ပြီးတာနဲ့ Bot မှာ `/start` နှိပ်ရင် Feature Button တွေ တန်းပေါ်ပါမယ်။
+(လိုချင်ရင် `npm run set-menu-button` နဲ့ menu button ကို သီးသန့်လည်း ချိတ်လို့ရပါတယ်။)
 နောက်ထပ် BotFather မှာ `/newapp` နဲ့ Mini App ကို register လုပ်ရင် `t.me/<bot>/<app>` link လည်း ရပါတယ်
 (referral link အတွက် `?startapp=` ကို app က ကိုင်တွယ်ပြီးသားပါ)။
 
@@ -87,7 +104,9 @@ npm run set-menu-button
 npm test
 ```
 Auth, AI generation + credit deduction + idempotency, daily claim, payment submit/approve,
-referral reward, admin-only access, payment account အတိအကျဖြစ်မှု — အားလုံး automated test ပါပါတယ်။
+referral reward, admin-only access, payment account အတိအကျဖြစ်မှု၊ Bot `/start` feature buttons +
+webhook secret + referral deep link, admin broadcast (blocked user အပါအဝင်), statistics aggregates —
+အားလုံး automated test ပါပါတယ် (Telegram Bot API ကို mock လုပ်ပြီး စစ်ပါတယ်)။
 Test က embedded PostgreSQL အစစ်ကို run ပြီး server restart လုပ်ပြီးနောက် data ကျန်သေးလားပါ စစ်ပါတယ်။
 
 ပြီးရင် Telegram ထဲက bot menu button ကနေ Mini App ကို ဖွင့်ပြီး Android/iOS မှာ စမ်းပါ။

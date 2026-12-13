@@ -32,7 +32,9 @@ const I18N = {
     myHistory:'ကျွန်ုပ်၏ AI History', noHistory:'History မရှိသေးပါ။ AI tool တစ်ခု စမ်းသုံးကြည့်ပါ။',
     admin:'🛡️ Admin Dashboard', openTelegram:'ဒီ App ကို Telegram ထဲမှာ ဖွင့်ပါ',
     openTelegramSub:'သင့် Telegram account နဲ့ လုံခြုံစွာ ဝင်ရောက်ဖို့ Bot ကနေ Mini App ကို ဖွင့်ပေးပါ။',
-    setupNeeded:'Setup လိုအပ်နေပါတယ်', close:'ပိတ်မယ်', loading:'ခဏစောင့်ပါ…' },
+    setupNeeded:'Setup လိုအပ်နေပါတယ်', close:'ပိတ်မယ်', loading:'ခဏစောင့်ပါ…',
+    payMethods:'Payment Methods (ငွေလွှဲနည်းများ)', aboutHelp:'ℹ️ About & Help (အကြောင်းအရာနှင့် အကူအညီ)',
+    version:'Version' },
   en: { home:'Home', tools:'AI Tools', referral:'Referral', wallet:'Wallet', profile:'Profile',
     hello:'Welcome back 👋', credits:'AI Credits', todayGen:'Generated today', todayUsed:'Credits used today',
     featured:'⭐ Featured AI Tools', seeAll:'See all', recent:'🕘 Recent Activity',
@@ -60,7 +62,8 @@ const I18N = {
     myHistory:'My AI History', noHistory:'No history yet. Try an AI tool.',
     admin:'🛡️ Admin Dashboard', openTelegram:'Open this app inside Telegram',
     openTelegramSub:'Open the Mini App from the bot to sign in securely with your Telegram account.',
-    setupNeeded:'Setup required', close:'Close', loading:'Please wait…' },
+    setupNeeded:'Setup required', close:'Close', loading:'Please wait…',
+    payMethods:'Payment Methods', aboutHelp:'ℹ️ About & Help', version:'Version' },
 };
 const TOOL_COLORS = [
   ['#3b82f6','#1d4ed8','rgba(59,130,246,.45)'],['#ec4899','#9333ea','rgba(236,72,153,.42)'],
@@ -70,7 +73,17 @@ const TOOL_COLORS = [
   ['#22c55e','#15803d','rgba(34,197,94,.4)'],['#a855f7','#db2777','rgba(168,85,247,.45)'],
 ];
 const state = { config:null, token:localStorage.getItem('mah_token')||'', user:null, view:'home',
-  tools:[], me:null, wallet:null, referral:null, history:null };
+  tools:[], me:null, wallet:null, referral:null, history:null, pendingScroll:null };
+// Deep links from bot feature buttons: ?view=tools|wallet|plans|referral|profile
+// (also honored via Telegram start_param / ?startapp=). Referral codes
+// (ref_xxx) are not views and fall through to home.
+function initialView() {
+  const q = new URLSearchParams(location.search);
+  const raw = q.get('view') || q.get('startapp') || tg?.initDataUnsafe?.start_param || '';
+  const v = String(raw).replace(/^view[_-]/, '');
+  if (v === 'plans') { state.pendingScroll = 'plans-section'; return 'wallet'; }
+  return ['home','tools','referral','wallet','profile'].includes(v) ? v : 'home';
+}
 const t = k => (I18N[state.user?.language || 'my'] || I18N.my)[k] || k;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtDate = s => { try { return new Date(s.replace(' ','T')+'Z').toLocaleString(); } catch { return s; } };
@@ -94,6 +107,8 @@ async function copyText(text) {
   catch { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
   hapticOk(); toast(t('copied'), 'ok');
 }
+
+const creatorCredit = () => `<div class="creator-credit">✨ ${esc(state.config?.creator || 'Creator by HTET MYET AUNG')}</div>`;
 
 // ---------- sheet ----------
 let sheetCleanup = null;
@@ -185,6 +200,7 @@ async function viewHome(v) {
         <div class="rt"><b>${esc(tool?.name[state.user.language] || r.tool_id)}</b><span>${esc(r.input)}…</span></div>
         <span class="amt minus">-${r.credits_used} 🪙</span></div>`;
     }).join('') : `<div class="empty"><span class="ei">🌟</span>${t('noRecent')}</div>`}</div>
+    ${creatorCredit()}
   </div>`;
   bindTools(v);
   $('#see-all').onclick = () => go('tools');
@@ -276,7 +292,12 @@ async function viewWallet(v) {
       <span class="plan-chip ${w.plan.id==='pro'?'pro':''}">${esc(w.plan.name)} PLAN</span>
       <button class="btn" id="claim" style="margin-top:18px;background:rgba(255,255,255,.16);box-shadow:none;border:1px solid rgba(255,255,255,.35)">${t('claimDaily')} (+${w.dailyFreeCredits})</button>
     </div>
-    <div class="section-head"><h2>👑 ${t('plans')}</h2></div>
+    <div class="section-head"><h2>🇲🇲 ${t('payMethods')}</h2></div>
+    <div class="card">${(state.config.paymentMethods || []).map(m => `
+      <div class="row"><div class="ri" style="background:${PAY_STYLE[m.id]?.[1] || '#555'};color:#fff;font-weight:900">${PAY_STYLE[m.id]?.[0] || '₭'}</div>
+        <div class="rt"><b>${esc(m.name)} · ${esc(m.phone)}</b><span>${esc(m.accountName)}</span></div>
+        <button class="copy-btn" data-copy-phone="${esc(m.phone)}">📋 ${t('copyPhone')}</button></div>`).join('')}</div>
+    <div class="section-head" id="plans-section"><h2>👑 ${t('plans')}</h2></div>
     <div class="plans">${w.plans.map(p => `
       <button class="plan ${p.id==='pro'?'sel':''}" data-buy-plan="${p.id}" ${p.id==='free'?'disabled':''}>
         ${p.id==='pro' ? '<span class="pop">POPULAR</span>' : ''}
@@ -305,6 +326,7 @@ async function viewWallet(v) {
       : `<div class="empty">${t('noTx')}</div>`}</div>
   </div>`;
   $('#claim').onclick = claimDaily;
+  v.querySelectorAll('[data-copy-phone]').forEach(b => b.onclick = () => copyText(b.dataset.copyPhone));
   v.querySelectorAll('[data-buy-plan]').forEach(b => b.onclick = () => {
     const p = w.plans.find(x => x.id === b.dataset.buyPlan);
     openPayment('plan', p.id, `${p.name} Plan`, p.price_mmk);
@@ -313,6 +335,11 @@ async function viewWallet(v) {
     const pk = w.packages.find(x => x.id === b.dataset.buyPkg);
     openPayment('credits', pk.id, pk.name, pk.price_mmk);
   });
+  if (state.pendingScroll) {
+    const target = document.getElementById(state.pendingScroll);
+    state.pendingScroll = null;
+    if (target) setTimeout(() => target.scrollIntoView({ behavior:'smooth', block:'start' }), 120);
+  }
 }
 const PAY_STYLE = { kbzpay:['K','linear-gradient(135deg,#2563eb,#1e40af)'], wavepay:['W','linear-gradient(135deg,#facc15,#f97316)'], ayapay:['A','linear-gradient(135deg,#dc2626,#991b1b)'] };
 function openPayment(kind, itemId, title, price) {
@@ -324,7 +351,7 @@ function openPayment(kind, itemId, title, price) {
     <p class="sub" style="margin-bottom:4px">${esc(title)} · <b style="color:#fde68a">${price.toLocaleString()} MMK</b></p>
     <label class="fl">${t('payMethod')}</label>
     <div class="pay-methods">${methods.map((m,i) => `
-      <button class="pay-m ${i===0?'sel':''}" data-method="${m.id}">
+      <button class="pay-m ${i===0?'sel':''}" data-method="${m.id}" aria-pressed="${i===0}"><span class="pay-check">✓</span>
         <span class="dot" style="background:${PAY_STYLE[m.id]?.[1] || '#555'}">${PAY_STYLE[m.id]?.[0] || '₭'}</span>${esc(m.name)}
       </button>`).join('')}</div>
     <div class="pay-detail" id="pay-detail"></div>
@@ -344,13 +371,17 @@ function openPayment(kind, itemId, title, price) {
         <button class="copy-btn" id="copy-phone">📋 ${t('copyPhone')}</button>
       </div>
       <div class="k" style="margin-top:10px">${t('accName')}</div>
-      <div class="aname">${esc(method.accountName)}</div>`;
+      <div style="display:flex;align-items:center;gap:12px">
+        <div class="aname" style="flex:1">${esc(method.accountName)}</div>
+        <button class="copy-btn" id="copy-name">📋 ${t('copyPhone')}</button>
+      </div>`;
     sheet.querySelector('#copy-phone').onclick = () => copyText(method.phone);
+    sheet.querySelector('#copy-name').onclick = () => copyText(method.accountName);
   }
   renderDetail();
   sheet.querySelectorAll('[data-method]').forEach(b => b.onclick = () => {
     method = methods.find(m => m.id === b.dataset.method); haptic();
-    sheet.querySelectorAll('[data-method]').forEach(x => x.classList.toggle('sel', x === b));
+    sheet.querySelectorAll('[data-method]').forEach(x => { x.classList.toggle('sel', x === b); x.setAttribute('aria-pressed', x === b); });
     renderDetail();
   });
   sheet.querySelector('#pay-file').onchange = e => {
@@ -408,6 +439,38 @@ async function viewReferral(v) {
     };
   }
 }
+
+function aboutHelpHtml() {
+  const my = (state.user.language || 'my') === 'my';
+  const methods = (state.config?.paymentMethods || []).map(m =>
+    `<div class="kv"><span>${esc(m.name)}</span><b>${esc(m.phone)}<br><small style="color:var(--muted)">${esc(m.accountName)}</small></b></div>`).join('');
+  const faq = my ? [
+    ['MYANMAR AI HUB ဆိုတာ ဘာလဲ?', 'မြန်မာလုပ်ငန်းရှင်နဲ့ content creator တွေအတွက် Facebook Caption, TikTok Script, Marketing စတဲ့ AI Tool ၁၀ မျိုး ပါတဲ့ Premium Telegram Mini App ပါ။ မြန်မာ / English နှစ်မျိုးလုံး သုံးလို့ရပါတယ်။'],
+    ['Credits ဆိုတာ ဘာလဲ? ဘယ်လို အလုပ်လုပ်လဲ?', 'AI tool တစ်ခါ သုံးတိုင်း tool အလိုက် credits ဖြတ်ပါတယ်။ Generate အောင်မြင်မှသာ ဖြတ်တာမို့ error ဖြစ်ရင် credits မကုန်ပါဘူး။ နေ့တိုင်း Daily Free Credits ကိုလည်း Wallet ထဲက အခမဲ့ ရယူနိုင်ပါတယ်။'],
+    ['Credits / Plan ဘယ်လို ဝယ်ရမလဲ?', 'Wallet ထဲက Plan (သို့) Credit Package ကို ရွေးပြီး KBZPay / WavePay / AYA Pay တစ်ခုခုနဲ့ ငွေလွှဲပါ။ ပြီးရင် Transaction ID နဲ့ screenshot (ရှိရင်) တင်သွင်းပါ။ Admin က စစ်ဆေးအတည်ပြုပြီးမှ credits / plan ကို ထည့်ပေးပါမယ် — အလိုအလျောက် မဝင်ပါဘူး၊ ခဏစောင့်ပေးပါ။'],
+    ['Referral က ဘယ်လို အလုပ်လုပ်လဲ?', 'Referral tab က သင့်ရဲ့ link ကို သူငယ်ချင်းတွေဆီ ပို့ပါ။ သူငယ်ချင်းက အဲဒီ link ကနေ ဝင်လာရင် သင့်ဆီ bonus credits အလိုအလျောက် ဝင်ပါမယ်။'],
+    ['အကူအညီ လိုရင် ဘယ်လို ဆက်သွယ်ရမလဲ?', 'Payment အတည်ပြုတာ ကြာနေရင် (သို့) ပြဿနာတစ်ခုခု ရှိရင် ဒီ Bot ကနေတစ်ဆင့် Admin ကို ဆက်သွယ်ပါ။ Transaction ID ကို ပြောပြရင် ပိုမြန်ပါမယ်။'],
+  ] : [
+    ['What is MYANMAR AI HUB?', 'A premium Telegram Mini App with 10 AI tools for Myanmar businesses and content creators — Facebook captions, TikTok scripts, marketing and more, in Myanmar or English.'],
+    ['What are credits and how do they work?', 'Each AI generation costs credits depending on the tool, and credits are only deducted after a successful generation. You can also claim Daily Free Credits in Wallet every day.'],
+    ['How do I buy credits or a plan?', 'Pick a plan or credit package in Wallet, transfer via KBZPay, WavePay or AYA Pay, then submit your Transaction ID (and screenshot if you have one). An admin verifies manually before credits/plan are added, so please allow a little time.'],
+    ['How does referral work?', 'Share your link from the Referral tab. When a friend joins through it, bonus credits are added to your balance automatically.'],
+    ['How do I get support?', 'If a payment approval is taking long or something is wrong, contact the admin through this bot. Sharing your Transaction ID helps us check faster.'],
+  ];
+  return `<div class="section-head"><h2>${t('aboutHelp')}</h2></div>
+    <div class="card pad">
+      <div style="text-align:center;padding:6px 0 14px">
+        <div style="font-size:34px">✦</div>
+        <div style="font-size:18px;font-weight:900">MYANMAR <span style="color:#a78bfa">AI HUB</span></div>
+        <div style="color:var(--muted);font-size:13px;margin-top:3px">${t('version')} ${esc(state.config?.appVersion || '1.0.0')}</div>
+        ${creatorCredit()}
+      </div>
+      ${faq.map(([q, a]) => `<details class="faq"><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join('')}
+      <label class="fl">${t('payMethods')}</label>
+      ${methods}
+    </div>`;
+}
+
 async function viewProfile(v) {
   const [me, hist] = await Promise.all([api('/api/me'), api('/api/history')]);
   state.user = me.user; renderChrome();
@@ -436,12 +499,14 @@ async function viewProfile(v) {
       </div>
     </div>
     ${u.isAdmin ? `<button class="btn" id="open-admin" style="margin-top:16px">${t('admin')}</button>` : ''}
+    ${aboutHelpHtml()}
     <div class="section-head"><h2>🕘 ${t('myHistory')}</h2></div>
     <div class="card">${hist.history.length ? hist.history.map(h => `
       <div class="row"><div class="ri">${state.tools.find(x => x.id === h.tool_id)?.icon || '✨'}</div>
         <div class="rt"><b>${esc(h.input.slice(0, 60))}</b><span>${fmtDate(h.created_at)} · -${h.credits_used} 🪙</span></div>
         <button class="copy-btn" data-copy-hist="${h.id}">📋</button></div>`).join('')
       : `<div class="empty"><span class="ei">🌟</span>${t('noHistory')}</div>`}</div>
+    ${creatorCredit()}
   </div>`;
   v.querySelectorAll('#lang-seg button').forEach(b => b.onclick = async () => {
     haptic();
@@ -461,8 +526,13 @@ async function openAdmin() {
   haptic();
   const sheet = openSheet(`<h2>${t('admin')}</h2><p class="sub">${t('loading')}</p><div class="shimmer"><i></i><i style="width:70%"></i><i style="width:85%"></i></div>`);
   try {
-    const [stats, payments, users] = await Promise.all([
-      api('/api/admin/stats'), api('/api/admin/payments'), api('/api/admin/users')]);
+    const [stats, statistics, payments, users] = await Promise.all([
+      api('/api/admin/stats'), api('/api/admin/statistics'), api('/api/admin/payments'), api('/api/admin/users')]);
+    const st = statistics;
+    const statCard = (v, k) => `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`;
+    const chartMax = Math.max(1, ...st.dailySeries.flatMap(d => [d.new_users, d.generations]));
+    const barH = n => n > 0 ? Math.max(6, Math.round(n / chartMax * 100)) : 2;
+    const toolName = id => { const tool = stats.tools.find(x => x.id === id); return tool ? `${tool.icon} ${esc(tool.name.en)}` : esc(id); };
     sheet.innerHTML = `<div class="grab"></div><h2>${t('admin')}</h2><p class="sub">MYANMAR AI HUB</p>
       <div class="admin-grid">
         <div class="stat"><div class="v">${stats.totalUsers}</div><div class="k">Total users</div></div>
@@ -471,6 +541,53 @@ async function openAdmin() {
         <div class="stat"><div class="v">🪙 ${stats.creditsInCirculation}</div><div class="k">Credits in circulation</div></div>
         <div class="stat"><div class="v">${stats.pendingPayments}</div><div class="k">Pending payments</div></div>
         <div class="stat"><div class="v">${stats.approvedRevenueMmk.toLocaleString()}</div><div class="k">Approved revenue (MMK)</div></div>
+      </div>
+      <div class="section-head"><h2>📣 Broadcast (အသိပေးစာ ပို့ရန်)</h2></div>
+      <div class="card pad broadcast-box">
+        <p class="sub" style="margin-bottom:10px">User အားလုံး (<b style="color:#fde68a">${st.broadcastRecipients}</b> ယောက်) ဆီ Bot ကနေ message ပို့ပါမယ်။</p>
+        <textarea class="ta" id="broadcast-msg" maxlength="4000" placeholder="ဥပမာ — 🎉 Promotion အသစ်! ဒီနေ့ PRO plan ဝယ်ရင် credits ပိုရပါမယ်…"></textarea>
+        <div class="char-count"><span id="broadcast-count">0</span> / 4000</div>
+        <button class="btn" id="broadcast-send">📣 Broadcast ပို့မယ်</button>
+        <div id="broadcast-result"></div>
+      </div>
+      <div class="section-head"><h2>📊 Statistics (စာရင်းအင်း)</h2></div>
+      <div class="admin-grid">
+        ${statCard(st.totalUsers, '👥 Total users (စုစုပေါင်း)')}
+        ${statCard(st.newUsersToday, '🆕 New today (ဒီနေ့ အသစ်)')}
+        ${statCard(st.newUsers7d, '📅 New 7 days')}
+        ${statCard(st.newUsers30d, '📅 New 30 days')}
+        ${statCard(st.activeUsers7d, '🔥 Active users (7d)')}
+        ${statCard(st.totalGenerations, '🤖 Total generations')}
+        ${statCard(st.generationsToday, '✨ Generations today')}
+        ${statCard('🪙 ' + st.creditsIssued.toLocaleString(), '➕ Credits issued (ထုတ်ပေးပြီး)')}
+        ${statCard('🪙 ' + st.creditsSpent.toLocaleString(), '➖ Credits spent (သုံးပြီး)')}
+        ${statCard('🪙 ' + st.creditsInCirculation.toLocaleString(), '💰 Credits in circulation')}
+        ${statCard(st.referralCount, '🎁 Referrals')}
+        ${statCard('🪙 ' + st.referralRewardsIssued.toLocaleString(), '🎁 Referral rewards issued')}
+      </div>
+      <div class="card pad" style="margin-top:11px">
+        <div class="kv"><span>🧾 Payments pending / approved / rejected</span><b>${st.payments.pending} / ${st.payments.approved} / ${st.payments.rejected}</b></div>
+        <div class="kv"><span>💵 Approved revenue (စုစုပေါင်း)</span><b>${st.payments.approvedRevenueMmk.toLocaleString()} MMK</b></div>
+        <div class="kv"><span>💵 Revenue last 30 days</span><b>${st.payments.approvedRevenue30dMmk.toLocaleString()} MMK</b></div>
+        ${st.subscriptionsByPlan.map(s => `<div class="kv"><span>👑 ${esc(s.name)} subscribers</span><b>${s.users}</b></div>`).join('')}
+        <div class="kv" style="border:none"><span>📣 Broadcast recipients</span><b>${st.broadcastRecipients}</b></div>
+      </div>
+      <div class="section-head"><h2>🏆 Top AI Tools</h2></div>
+      <div class="card">${st.topTools.length ? st.topTools.map((x, i) => `
+        <div class="row"><div class="ri">${['🥇','🥈','🥉','4️⃣','5️⃣'][i] || '✨'}</div>
+          <div class="rt"><b>${toolName(x.tool_id)}</b><span>${x.generations} generations</span></div></div>`).join('')
+        : '<div class="empty">No generations yet</div>'}</div>
+      <div class="section-head"><h2>📈 Last 14 Days</h2></div>
+      <div class="card pad">
+        <div class="chart-legend"><span><i class="dot-u"></i>New users</span><span><i class="dot-g"></i>Generations</span></div>
+        <div class="chart">${st.dailySeries.map(d => `
+          <div class="chart-day" title="${d.date}: ${d.new_users} users, ${d.generations} generations">
+            <div class="bars">
+              <i class="bar bar-u" style="height:${barH(d.new_users)}%"></i>
+              <i class="bar bar-g" style="height:${barH(d.generations)}%"></i>
+            </div>
+            <span>${d.date.slice(5)}</span>
+          </div>`).join('')}</div>
       </div>
       <div class="section-head"><h2>🧾 Payment Requests</h2></div>
       <div class="card">${payments.payments.length ? payments.payments.map(p => `
@@ -540,6 +657,31 @@ async function openAdmin() {
         catch (e) { toast(e.message, 'err'); }
       });
     };
+    const bcMsg = sheet.querySelector('#broadcast-msg');
+    const bcCount = sheet.querySelector('#broadcast-count');
+    bcMsg.oninput = () => { bcCount.textContent = bcMsg.value.length; };
+    sheet.querySelector('#broadcast-send').onclick = async () => {
+      const message = bcMsg.value.trim();
+      if (!message) { toast('📣 Broadcast စာသား အရင် ရိုက်ထည့်ပါ', 'err'); return; }
+      if (!confirm(`User ${st.broadcastRecipients} ယောက်လုံးဆီ ဒီ message ပို့မှာ သေချာလား?\n\n${message.slice(0, 200)}`)) return;
+      const btn = sheet.querySelector('#broadcast-send');
+      const result = sheet.querySelector('#broadcast-result');
+      btn.disabled = true; btn.innerHTML = '<span class="spin"></span> ပို့နေပါတယ်…';
+      result.innerHTML = '';
+      try {
+        const r = await api('/api/admin/broadcast', { method:'POST', body:{ message } });
+        hapticOk();
+        result.innerHTML = `<div class="notice" style="margin:14px 0 0;background:rgba(52,211,153,.1);border-color:rgba(52,211,153,.45);color:#a7f3d0">
+          ✅ ပို့ပြီးပါပြီ — အောင်မြင် <b>${r.sent}</b> / ${r.total} ယောက်${r.failed ? ` · မရောက် ${r.failed} ယောက် (bot block လုပ်ထားသူများ ဖြစ်နိုင်ပါတယ်)` : ''}</div>`;
+        toast(`📣 Broadcast: ${r.sent}/${r.total} sent`, 'ok');
+        bcMsg.value = ''; bcCount.textContent = '0';
+      } catch (e) {
+        result.innerHTML = `<div class="notice" style="margin:14px 0 0">⚠️ ${esc(e.message)}</div>`;
+        toast(e.message, 'err');
+      } finally {
+        btn.disabled = false; btn.textContent = '📣 Broadcast ပို့မယ်';
+      }
+    };
     renderUsers(users.users);
     let qTimer;
     sheet.querySelector('#admin-q').oninput = e => {
@@ -594,6 +736,7 @@ function showGate(title, sub, extra = '') {
       <div class="name" style="font-size:24px">MYANMAR AI HUB</div>
       <p style="color:#c7d2fe;line-height:1.75;margin:0 0 18px"><b style="color:#fff">${esc(title)}</b><br>${esc(sub)}</p>
       ${extra}
+      <div class="creator-credit" style="margin-top:20px">✨ Creator by HTET MYET AUNG</div>
     </div></div>`;
 }
 async function boot() {
@@ -623,6 +766,7 @@ async function boot() {
     document.documentElement.lang = auth.user.language || 'my';
     $('#splash').classList.add('gone');
     $('#app').classList.remove('hidden');
+    state.view = initialView();
     await render();
   } catch (e) {
     showGate(t('setupNeeded'), e.message);

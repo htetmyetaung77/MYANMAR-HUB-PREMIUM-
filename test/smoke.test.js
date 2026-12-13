@@ -44,6 +44,26 @@ async function main() {
   await new Promise(r => ai.listen(0, r));
   const aiPort = ai.address().port;
 
+  // mock Telegram Bot API: records every call; chat 333333 has blocked the bot
+  const tgCalls = [];
+  const tgMock = http.createServer((req, res) => {
+    let body = ''; req.on('data', c => body += c);
+    req.on('end', () => {
+      const method = req.url.split('/').pop();
+      const payload = JSON.parse(body || '{}');
+      tgCalls.push({ method, payload });
+      if (method === 'sendMessage' && String(payload.chat_id) === '333333') {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, description: 'Forbidden: bot was blocked by the user' }));
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, result: true }));
+    });
+  });
+  await new Promise(r => tgMock.listen(0, r));
+  const tgPort = tgMock.address().port;
+  const tgSentTo = chatId => tgCalls.filter(c => c.method === 'sendMessage' && String(c.payload.chat_id) === String(chatId));
+
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mah-test-'));
   const port = 18765;
   const pgPort = 20000 + Math.floor(Math.random() * 20000);
@@ -89,7 +109,9 @@ async function main() {
       env: { ...process.env, PORT: String(port), BOT_TOKEN, BOT_USERNAME: 'MyanmarAIHubBot',
         ADMIN_TELEGRAM_IDS: String(ADMIN_ID), SESSION_SECRET: 'test-secret',
         AI_API_KEY: 'test-key', AI_API_BASE_URL: `http://127.0.0.1:${aiPort}/v1`, AI_MODEL: 'test-model',
-        DATABASE_URL: databaseUrl, ALLOW_DEV_AUTH: 'false' },
+        DATABASE_URL: databaseUrl, ALLOW_DEV_AUTH: 'false',
+        WEBAPP_URL: 'https://myanmar-ai-hub.example.com',
+        TELEGRAM_API_BASE_URL: `http://127.0.0.1:${tgPort}` },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     app.stderr.on('data', d => process.stderr.write('[app] ' + d));
@@ -97,8 +119,8 @@ async function main() {
   };
   spawnApp();
   const base = `http://127.0.0.1:${port}`;
-  const call = async (p, { method = 'GET', token, body } = {}) => {
-    const r = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+  const call = async (p, { method = 'GET', token, body, headers = {} } = {}) => {
+    const r = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers },
       body: body ? JSON.stringify(body) : undefined });
     return { status: r.status, data: await r.json().catch(() => ({})) };
   };
@@ -115,6 +137,7 @@ async function main() {
     check('KBZPay exact', pm.kbzpay.phone === '09420236393' && pm.kbzpay.accountName === 'MG Htet MYET Aung');
     check('WavePay exact', pm.wavepay.phone === '09779944100' && pm.wavepay.accountName === 'Htet Myat Aung');
     check('AYA Pay exact', pm.ayapay.phone === '09779944100' && pm.ayapay.accountName === 'Htet MYET Aung');
+    check('Config creator + version', cfg.data.creator === 'Creator by HTET MYET AUNG' && Boolean(cfg.data.appVersion));
 
     const bad = await call('/api/auth/telegram', { method: 'POST', body: { initData: 'user=%7B%22id%22%3A999%7D&auth_date=1&hash=deadbeef' } });
     check('Forged initData rejected', bad.status >= 400, `(${bad.status})`);
@@ -191,10 +214,97 @@ async function main() {
     check('Screenshot survives restart', shotAfter.status === 200 && shotAfterBytes.equals(Buffer.from(pngB64, 'base64')));
     const statsAfter = await call('/api/admin/stats', { token: ta });
     check('Admin stats survive restart', statsAfter.data.totalUsers === 3 && statsAfter.data.approvedRevenueMmk === 3000);
+
+    // --- Telegram bot: startup self-setup (webhook/menu/commands) ---
+    const setWebhook = tgCalls.find(c => c.method === 'setWebhook');
+    check('Startup setWebhook -> /api/telegram/webhook with secret',
+      Boolean(setWebhook) && setWebhook.payload.url === 'https://myanmar-ai-hub.example.com/api/telegram/webhook'
+      && typeof setWebhook.payload.secret_token === 'string' && setWebhook.payload.secret_token.length >= 32);
+    check('Startup setChatMenuButton web_app', tgCalls.some(c => c.method === 'setChatMenuButton'
+      && c.payload.menu_button.type === 'web_app' && c.payload.menu_button.web_app.url === 'https://myanmar-ai-hub.example.com'));
+    check('Startup setMyCommands /start+/help', tgCalls.some(c => c.method === 'setMyCommands'
+      && c.payload.commands.map(x => x.command).join(',') === 'start,help'));
+
+    // --- /start webhook: feature buttons + registration ---
+    const webhookSecret = crypto.createHmac('sha256', BOT_TOKEN).update('myanmar-ai-hub-webhook').digest('hex');
+    const webhook = (update, secret = webhookSecret) => call('/api/telegram/webhook', {
+      method: 'POST', body: update, headers: { 'X-Telegram-Bot-Api-Secret-Token': secret } });
+    const startUpdate = (id, text = '/start') => ({ update_id: id, message: {
+      message_id: 1, date: Math.floor(Date.now() / 1000), chat: { id, type: 'private' },
+      from: { id, first_name: 'BotUser' + id, username: 'botuser' + id }, text } });
+
+    const wrongSecret = await webhook(startUpdate(555555), 'wrong-secret');
+    check('Webhook wrong secret rejected', wrongSecret.status === 401 && tgSentTo(555555).length === 0);
+
+    const start1 = await webhook(startUpdate(555555));
+    const welcome = tgSentTo(555555)[0]?.payload;
+    const buttons = (welcome?.reply_markup?.inline_keyboard || []).flat();
+    check('/start sends Burmese welcome + 6 feature buttons',
+      start1.status === 200 && welcome.text.includes('မင်္ဂလာပါ') && welcome.text.includes('MYANMAR AI HUB') && buttons.length === 6);
+    check('Bot welcome has creator credit', welcome.text.includes('Creator by HTET MYET AUNG'));
+    check('Feature buttons are web_app deep links',
+      buttons.every(b => b.web_app?.url.startsWith('https://myanmar-ai-hub.example.com'))
+      && ['view=tools', 'view=wallet', 'view=plans', 'view=referral', 'view=profile']
+        .every(v => buttons.some(b => b.web_app.url.includes(v))));
+    const botUser = await call('/api/auth/telegram', { method: 'POST', body: { initData: makeInitData({ id: 555555, first_name: 'BotUser555555' }) } });
+    check('/start registered user with welcome credits', botUser.status === 200 && botUser.data.user.balance === 10);
+    await webhook(startUpdate(555555));
+    const botUser2 = await call('/api/me', { token: botUser.data.token });
+    check('Repeat /start does not duplicate welcome credits', botUser2.data.user.balance === 10);
+
+    // /start with referral code rewards referrer exactly once
+    const balanceBefore = (await call('/api/me', { token: t1 })).data.user.balance;
+    await webhook(startUpdate(666666, '/start ' + ref.data.code));
+    await webhook(startUpdate(666666, '/start ' + ref.data.code));
+    const balanceAfter = (await call('/api/me', { token: t1 })).data.user.balance;
+    check('/start referral rewards referrer once (+20)', balanceAfter === balanceBefore + 20, `(${balanceBefore}->${balanceAfter})`);
+
+    const helpBefore = tgSentTo(555555).length;
+    const help = await webhook(startUpdate(555555, '/help'));
+    check('/help sends feature buttons again', help.status === 200 && tgSentTo(555555).length === helpBefore + 1);
+    const otherBefore = tgCalls.filter(c => c.method === 'sendMessage').length;
+    const other = await webhook(startUpdate(555555, 'hello there'));
+    check('Non-command update ignored gracefully',
+      other.status === 200 && tgCalls.filter(c => c.method === 'sendMessage').length === otherBefore);
+
+    // SPA honors ?view= deep links
+    const appJs = await (await fetch(base + '/app.js')).text();
+    check('SPA handles view deep links (incl. plans)', appJs.includes('initialView') && appJs.includes('plans-section'));
+
+    // --- Admin broadcast ---
+    const bcForbidden = await call('/api/admin/broadcast', { method: 'POST', token: t1, body: { message: 'hi' } });
+    check('Non-admin broadcast forbidden', bcForbidden.status === 403);
+    const bcEmpty = await call('/api/admin/broadcast', { method: 'POST', token: ta, body: { message: '   ' } });
+    check('Empty broadcast rejected', bcEmpty.status === 400);
+    const bc = await call('/api/admin/broadcast', { method: 'POST', token: ta, body: { message: '📣 စမ်းသပ် broadcast' } });
+    check('Broadcast counts (5 total, 1 blocked)', bc.status === 200 && bc.data.total === 5 && bc.data.sent === 4 && bc.data.failed === 1,
+      JSON.stringify(bc.data));
+    check('Broadcast attempted to every user',
+      tgCalls.filter(c => c.method === 'sendMessage' && c.payload.text === '📣 စမ်းသပ် broadcast').length === 5);
+
+    // --- Admin statistics ---
+    const stForbidden = await call('/api/admin/statistics', { token: t1 });
+    check('Non-admin statistics forbidden', stForbidden.status === 403);
+    const st = await call('/api/admin/statistics', { token: ta });
+    const s = st.data;
+    check('Statistics users/generations', st.status === 200 && s.totalUsers === 5 && s.newUsersToday === 5
+      && s.newUsers7d === 5 && s.newUsers30d === 5 && s.activeUsers7d === 1
+      && s.totalGenerations === 1 && s.generationsToday === 1, JSON.stringify({ u: s.totalUsers, g: s.totalGenerations }));
+    check('Statistics credits issued/spent', s.creditsIssued === 195 && s.creditsSpent === 1,
+      `(issued=${s.creditsIssued} spent=${s.creditsSpent})`);
+    check('Statistics payments + revenue', s.payments.pending === 0 && s.payments.approved === 1
+      && s.payments.rejected === 0 && s.payments.approvedRevenueMmk === 3000 && s.payments.approvedRevenue30dMmk === 3000);
+    check('Statistics referrals + plans + top tools', s.referralCount === 2 && s.referralRewardsIssued === 40
+      && s.subscriptionsByPlan.find(x => x.plan_id === 'free')?.users === 5
+      && s.topTools[0]?.tool_id === 'fb-caption' && s.topTools[0]?.generations === 1);
+    check('Statistics 14-day series', s.dailySeries.length === 14
+      && s.dailySeries[13].new_users === 5 && s.dailySeries[13].generations === 1
+      && s.broadcastRecipients === 5);
   } finally {
     if (app) app.kill();
     if (pgProc) pgProc.kill('SIGTERM');
     ai.close();
+    tgMock.close();
     await new Promise(r => setTimeout(r, 1500));
     fs.rmSync(tmp, { recursive: true, force: true });
   }

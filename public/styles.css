@@ -191,7 +191,10 @@ textarea.ta:focus,input.in:focus,select.in:focus{border-color:#818cf8;box-shadow
 .pay-methods{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .pay-m{padding:15px 6px;border-radius:17px;background:var(--card);border:1.5px solid var(--border);font-weight:850;font-size:13.5px;transition:all .15s}
 .pay-m .dot{width:34px;height:34px;margin:0 auto 8px;border-radius:11px;display:grid;place-items:center;font-weight:900;color:#fff;font-size:15px}
-.pay-m.sel{border-color:#a78bfa;background:rgba(124,58,237,.18);transform:translateY(-2px)}
+.pay-m{position:relative}
+.pay-m .pay-check{position:absolute;top:7px;right:7px;width:20px;height:20px;border-radius:50%;display:none;place-items:center;font-size:12px;font-weight:900;color:#fff;background:var(--grad);box-shadow:0 4px 12px rgba(124,58,237,.55)}
+.pay-m.sel{border-color:#a78bfa;background:rgba(124,58,237,.18);transform:translateY(-2px);box-shadow:0 10px 26px rgba(124,58,237,.35)}
+.pay-m.sel .pay-check{display:grid}
 .pay-detail{margin-top:14px;padding:18px;border-radius:19px;background:rgba(3,4,14,.55);border:1px dashed rgba(167,139,250,.5)}
 .pay-detail .k{font-size:11.5px;color:var(--muted);letter-spacing:1.4px;text-transform:uppercase}
 .pay-detail .phone{font-size:24px;font-weight:900;letter-spacing:1.5px;margin:4px 0 2px}
@@ -249,4 +252,31 @@ textarea.ta:focus,input.in:focus,select.in:focus{border-color:#818cf8;box-shadow
 .admin-grid .stat{background:var(--card);border:1px solid var(--border)}
 .spin{width:19px;height:19px;border-radius:50%;border:2.5px solid rgba(255,255,255,.35);border-top-color:#fff;animation:rot .7s linear infinite;flex:none}
 @keyframes rot{to{transform:rotate(360deg)}}
+/* admin broadcast + statistics */
+.broadcast-box{background:linear-gradient(155deg,rgba(236,72,153,.13),rgba(124,58,237,.12) 55%,rgba(37,99,235,.1));
+  border-color:rgba(244,114,182,.38)}
+.broadcast-box textarea.ta{min-height:104px}
+.char-count{text-align:right;font-size:12px;color:var(--muted2);margin:7px 2px 12px;font-weight:700}
+.chart-legend{display:flex;gap:18px;font-size:12.5px;color:var(--muted);font-weight:700;margin-bottom:12px}
+.chart-legend i{display:inline-block;width:11px;height:11px;border-radius:3.5px;margin-right:6px;vertical-align:-1px}
+.dot-u{background:linear-gradient(180deg,#22d3ee,#2563eb)}
+.dot-g{background:linear-gradient(180deg,#e879f9,#9333ea)}
+.chart{display:flex;gap:4px;align-items:flex-end;height:132px}
+.chart-day{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end;min-width:0}
+.chart-day .bars{display:flex;gap:2.5px;align-items:flex-end;height:104px;width:100%;justify-content:center}
+.chart-day .bar{display:block;width:7px;border-radius:4px 4px 2px 2px;min-height:2px;transition:height .5s cubic-bezier(.22,1,.36,1)}
+.bar-u{background:linear-gradient(180deg,#22d3ee,#2563eb);box-shadow:0 4px 12px rgba(34,211,238,.35)}
+.bar-g{background:linear-gradient(180deg,#e879f9,#9333ea);box-shadow:0 4px 12px rgba(217,70,239,.32)}
+.chart-day span{font-size:9px;color:var(--muted2);font-weight:700;transform:rotate(-38deg);white-space:nowrap}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+/* creator credit + about/faq */
+.creator-credit{margin-top:22px;text-align:center;font-size:12.5px;font-weight:800;letter-spacing:1.6px;text-transform:uppercase;
+  background:var(--grad-text);-webkit-background-clip:text;background-clip:text;color:transparent;opacity:.95}
+#splash .creator-credit{margin-top:14px}
+.faq{border:1px solid var(--border);border-radius:15px;background:rgba(255,255,255,.035);margin-bottom:9px;overflow:hidden}
+.faq summary{cursor:pointer;list-style:none;padding:14px 16px;font-weight:800;font-size:14.5px;line-height:1.55;display:flex;justify-content:space-between;gap:10px}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary::after{content:'›';color:#a78bfa;font-size:19px;line-height:1;transition:transform .2s;flex:none}
+.faq[open] summary::after{transform:rotate(90deg)}
+.faq p{margin:0;padding:0 16px 15px;color:var(--muted);font-size:13.5px;line-height:1.8}
