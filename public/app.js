@@ -42,7 +42,17 @@ const I18N = {
     feedbackSubmit:'💬 Feedback ပို့မယ်', feedbackSending:'ပို့နေပါတယ်…',
     feedbackNeed:'⭐ Rating တစ်ခုခု ရွေးပါ (သို့) စာသား ရိုက်ထည့်ပါ',
     feedbackThanks:'ကျေးဇူးအများကြီး တင်ပါတယ်! 🙏',
-    feedbackThanksSub:'သင့် Feedback ကို လက်ခံရရှိပါပြီ။ ပိုကောင်းအောင် ဆက်လက် ကြိုးစားပါမယ် ✨' },
+    feedbackThanksSub:'သင့် Feedback ကို လက်ခံရရှိပါပြီ။ ပိုကောင်းအောင် ဆက်လက် ကြိုးစားပါမယ် ✨',
+    video:'AI Video', videoTitle:'🎬 AI Video', videoSub:'စာသားကနေ အသံပါတဲ့ video အတိုလေး ဖန်တီးပါ — TikTok / Reels အတွက် အကောင်းဆုံး',
+    videoPrompt:'Video အကြောင်းအရာ ရိုက်ထည့်ပါ', videoPromptPh:'ဥပမာ — ရန်ကုန်မြို့ ညနေခင်း၊ လက်ဖက်ရည်ဆိုင်ရှေ့မှာ လူငယ်တွေ ရယ်မောနေကြတယ်၊ cinematic camera movement…',
+    ratio:'အချိုးအစား', duration:'ကြာချိန်', resolution:'Resolution', seconds:'စက္ကန့်',
+    videoCost:'ကုန်ကျမယ့် Credits', videoGenerate:'🎬 Video ထုတ်မယ်', videoGenerating:'Video ဖန်တီးနေပါတယ်…',
+    videoQueued:'⏳ တန်းစီနေပါတယ်…', videoRunning:'🎬 Video ထုတ်နေပါတယ်… ခဏစောင့်ပါ',
+    videoSuccess:'✅ Video ရပြီ!', videoFailed:'❌ Video ထုတ်မရပါ။ Credits ပြန်အမ်းပြီးပါပြီ။',
+    videoSetup:'🚧 AI Video မကြာမီ လာမယ်', videoSetupSub:'MiniMax setup မပြီးသေးပါ။ အခုချိန်မှာ Credits လုံးဝ မဖြတ်ပါ။',
+    recentVideos:'🕘 မကြာသေးခင် Video များ', noVideos:'Video မထုတ်ရသေးပါ။ ပထမဆုံး video လေး စမ်းထုတ်ကြည့်ပါ။',
+    download:'⬇️ Download', openVideo:'▶️ ဖွင့်ကြည့်မယ်', videoTimeout:'ကြာနေလို့ စောင့်တာ ရပ်လိုက်ပါတယ်။ Video က Recent ထဲမှာ ဆက်ရှိနေပြီး နောက်မှ ပြန်ကြည့်နိုင်ပါတယ်။',
+    videoFrom:'credits က စတင်' },
   en: { home:'Home', tools:'AI Tools', referral:'Referral', wallet:'Wallet', profile:'Profile',
     hello:'Welcome back 👋', credits:'AI Credits', todayGen:'Generated today', todayUsed:'Credits used today',
     featured:'⭐ Featured AI Tools', seeAll:'See all', recent:'🕘 Recent Activity',
@@ -79,7 +89,17 @@ const I18N = {
     feedbackSubmit:'💬 Send Feedback', feedbackSending:'Sending…',
     feedbackNeed:'Please choose a star rating or write a message',
     feedbackThanks:'Thank you so much! 🙏',
-    feedbackThanksSub:'We received your feedback and will keep improving ✨' },
+    feedbackThanksSub:'We received your feedback and will keep improving ✨',
+    video:'AI Video', videoTitle:'🎬 AI Video', videoSub:'Create a short video with sound from text — perfect for TikTok / Reels',
+    videoPrompt:'Describe your video', videoPromptPh:'e.g. Yangon at sunset, young friends laughing outside a tea shop, cinematic camera movement…',
+    ratio:'Aspect ratio', duration:'Duration', resolution:'Resolution', seconds:'seconds',
+    videoCost:'Credits cost', videoGenerate:'🎬 Generate Video', videoGenerating:'Creating your video…',
+    videoQueued:'⏳ Queued…', videoRunning:'🎬 Generating video… please wait',
+    videoSuccess:'✅ Your video is ready!', videoFailed:'❌ Video failed. Your credits were refunded.',
+    videoSetup:'🚧 AI Video coming soon', videoSetupSub:'MiniMax setup is not finished yet. No credits will be charged right now.',
+    recentVideos:'🕘 Recent Videos', noVideos:'No videos yet. Create your first one.',
+    download:'⬇️ Download', openVideo:'▶️ Open video', videoTimeout:'Stopped waiting because it is taking long. Your video stays in Recent Videos to check later.',
+    videoFrom:'credits from' },
 };
 const TOOL_COLORS = [
   ['#3b82f6','#1d4ed8','rgba(59,130,246,.45)'],['#ec4899','#9333ea','rgba(236,72,153,.42)'],
@@ -135,7 +155,7 @@ async function api(path, opts = {}) {
       : (my ? 'Internet connection စစ်ပြီး ထပ်စမ်းပါ။' : 'Network error. Check your connection and try again.'));
   }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || ('Error ' + r.status));
+  if (!r.ok) { const e = new Error(data.error || ('Error ' + r.status)); e.status = r.status; e.data = data; throw e; }
   return data;
 }
 function confirmDialog(message) {
@@ -246,6 +266,7 @@ async function viewHome(v) {
       <button id="q-topup"><span class="qi qi-d">💳</span>${t('wallet')}</button>
     </div>
     ${feedbackCardHtml()}
+    ${videoCardHtml()}
     <div class="section-head"><h2>${t('featured')}</h2><button id="see-all">${t('seeAll')} ›</button></div>
     <div class="tools-grid">${tools.slice(0,4).map(toolCard).join('')}</div>
     <div class="section-head"><h2>${t('recent')}</h2></div>
@@ -259,6 +280,7 @@ async function viewHome(v) {
   </div>`;
   bindTools(v);
   bindFeedbackButtons(v);
+  bindVideoButtons(v);
   $('#see-all').onclick = () => go('tools');
   $('#q-tools').onclick = () => go('tools');
   $('#q-invite').onclick = () => go('referral');
@@ -357,12 +379,175 @@ function openFeedback() {
     }
   };
 }
+// ---------- AI Video (MiniMax) ----------
+const VIDEO_CREDITS_PER_SEC = { '480P': 10, '768P': 16 };
+const videoCardHtml = () => `
+  <button class="video-card" data-open-video>
+    <span class="vc-icon">🎬</span>
+    <span class="vc-text"><b>${t('videoTitle')} <span class="premium-tag">${t('premium')}</span></b>
+    <small>${t('videoSub')}</small></span>
+    <span class="cost">🪙 50+ ${t('videoFrom')}</span><span class="arrow">›</span>
+  </button>`;
+function bindVideoButtons(root) {
+  root.querySelectorAll('[data-open-video]').forEach(b => b.onclick = () => { haptic(); openVideoTool(); });
+}
+const safeVideoUrl = u => (/^https?:\/\//i.test(u || '') ? u : '');
+function openVideoTool() {
+  const configured = Boolean(state.config?.videoConfigured);
+  let ratio = '9:16', duration = 5, resolution = '768P', busy = false, cancelled = false;
+  const cost = () => (state.config?.videoCreditsPerSec?.[resolution] || VIDEO_CREDITS_PER_SEC[resolution]) * duration;
+  const sheet = openSheet(`
+    <h2>${t('videoTitle')} <span class="premium-tag">${t('premium')}</span></h2>
+    <p class="sub" style="margin-bottom:2px">${t('videoSub')}</p>
+    ${configured ? '' : `<div class="notice" style="margin-top:12px"><b>${t('videoSetup')}</b><br>${t('videoSetupSub')}</div>`}
+    <label class="fl">${t('videoPrompt')}</label>
+    <textarea class="ta" id="video-prompt" maxlength="2000" placeholder="${esc(t('videoPromptPh'))}" ${configured ? '' : 'disabled'}></textarea>
+    <label class="fl">${t('ratio')}</label>
+    <div class="seg" id="video-ratio">
+      ${['9:16','16:9','1:1'].map(r => `<button data-v="${r}" class="${r===ratio?'on':''}">${r}</button>`).join('')}
+    </div>
+    <label class="fl">${t('duration')}</label>
+    <div class="seg" id="video-duration">
+      ${[5].map(d => `<button data-v="${d}" class="${d===duration?'on':''}">${d} ${t('seconds')}</button>`).join('')}
+    </div>
+    <label class="fl">${t('resolution')}</label>
+    <div class="seg" id="video-resolution">
+      ${['480P','768P'].map(r => `<button data-v="${r}" class="${r===resolution?'on':''}">${r}</button>`).join('')}
+    </div>
+    <div class="kv" style="margin-top:14px"><span>${t('balance')}</span><b>🪙 <span id="video-balance">${state.user.balance}</span></b></div>
+    <div class="kv"><span>${t('videoCost')}</span><b style="color:#fde68a">🪙 <span id="video-cost">${cost()}</span></b></div>
+    <button class="btn" id="video-gen" style="margin-top:16px" ${configured ? '' : 'disabled'}>${configured ? `${t('videoGenerate')} · 🪙 ${cost()}` : t('videoSetup')}</button>
+    <div id="video-out" style="margin-top:16px"></div>
+    <div class="section-head"><h2>${t('recentVideos')}</h2></div>
+    <div class="card" id="video-recent"><div class="empty">${t('loading')}</div></div>`);
+  sheetCleanup = () => { cancelled = true; };
+  const paintCost = () => {
+    sheet.querySelector('#video-cost').textContent = cost();
+    if (configured && !busy) sheet.querySelector('#video-gen').innerHTML = `${t('videoGenerate')} · 🪙 ${cost()}`;
+  };
+  const segBind = (id, apply) => sheet.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => {
+    if (busy) return;
+    apply(b.dataset.v); haptic();
+    sheet.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle('on', x === b));
+    paintCost();
+  });
+  segBind('video-ratio', v => { ratio = v; });
+  segBind('video-duration', v => { duration = Number(v); });
+  segBind('video-resolution', v => { resolution = v; });
+  const setBalance = balance => {
+    if (typeof balance === 'number') { state.user.balance = balance; renderChrome(); }
+    const el = sheet.querySelector('#video-balance');
+    if (el) el.textContent = state.user.balance;
+  };
+  const statusHtml = job => {
+    if (!job) return '';
+    if (job.status === 'succeeded' && safeVideoUrl(job.videoUrl)) {
+      return `<div class="notice" style="background:rgba(52,211,153,.1);border-color:rgba(52,211,153,.45);color:#a7f3d0">${t('videoSuccess')}</div>
+        <video class="video-player" controls playsinline preload="metadata" src="${esc(safeVideoUrl(job.videoUrl))}"></video>
+        <div class="btn-row" style="margin-top:12px">
+          <a class="btn" style="text-decoration:none" href="${esc(safeVideoUrl(job.videoUrl))}" download target="_blank" rel="noopener">${t('download')}</a>
+          <a class="btn ghost" style="text-decoration:none" href="${esc(safeVideoUrl(job.videoUrl))}" target="_blank" rel="noopener">${t('openVideo')}</a>
+        </div>`;
+    }
+    if (job.status === 'failed' || job.status === 'cancelled') {
+      return `<div class="notice" style="margin:0">⚠️ ${t('videoFailed')}</div>`;
+    }
+    return `<div class="video-status"><span class="spin"></span><span>${job.status === 'queued' ? t('videoQueued') : t('videoRunning')}</span></div>
+      <div class="shimmer" style="margin-top:12px"><i style="width:88%"></i><i style="width:64%"></i></div>`;
+  };
+  async function loadRecent() {
+    try {
+      const r = await api('/api/video/jobs');
+      if (cancelled) return;
+      setBalance(r.balance);
+      const box = sheet.querySelector('#video-recent');
+      if (!box) return;
+      box.innerHTML = r.jobs.length ? r.jobs.map(job => `
+        <button class="row video-job" data-video-job="${job.id}">
+          <span class="ri">🎬</span>
+          <span class="rt"><b>${esc(String(job.prompt || '').slice(0, 70))}</b>
+          <span>${esc(job.resolution)} · ${job.duration}s · ${esc(job.ratio)} · ${fmtDate(job.createdAt)}</span></span>
+          <span class="badge ${job.status === 'succeeded' ? 'approved' : job.status === 'failed' || job.status === 'cancelled' ? 'rejected' : 'pending'}">${esc(String(job.status).toUpperCase())}</span>
+        </button>`).join('') : `<div class="empty"><span class="ei">🎬</span>${t('noVideos')}</div>`;
+      box.querySelectorAll('[data-video-job]').forEach(b => b.onclick = () => {
+        const job = r.jobs.find(j => j.id == b.dataset.videoJob);
+        if (!job) return;
+        haptic();
+        sheet.querySelector('#video-out').innerHTML = statusHtml(job);
+        sheet.querySelector('#video-out').scrollIntoView({ behavior:'smooth', block:'nearest' });
+        if (job.status === 'queued' || job.status === 'running') pollJob(job.id);
+      });
+    } catch {
+      const box = sheet.querySelector('#video-recent');
+      if (box && !cancelled) box.innerHTML = `<div class="empty">${t('noVideos')}</div>`;
+    }
+  }
+  async function pollJob(jobId) {
+    let delay = 3000;
+    for (let attempt = 0; attempt < 70 && !cancelled; attempt++) {
+      await new Promise(r => setTimeout(r, delay));
+      if (cancelled) return;
+      delay = Math.min(6000, delay + 500);
+      try {
+        const r = await api(`/api/video/jobs/${jobId}`);
+        if (cancelled) return;
+        setBalance(r.balance);
+        sheet.querySelector('#video-out').innerHTML = statusHtml(r.job);
+        if (['succeeded','failed','cancelled'].includes(r.job.status)) {
+          if (r.job.status === 'succeeded') hapticOk();
+          loadRecent();
+          return;
+        }
+      } catch { /* transient network error: keep polling until timeout */ }
+    }
+    if (!cancelled) {
+      sheet.querySelector('#video-out').innerHTML = `<div class="notice" style="margin:0">⏳ ${t('videoTimeout')}</div>`;
+      loadRecent();
+    }
+  }
+  sheet.querySelector('#video-gen').onclick = async () => {
+    if (busy || !configured) return;
+    const prompt = sheet.querySelector('#video-prompt').value.trim();
+    if (!prompt) { toast(t('videoPrompt') + ' ✍️', 'err'); return; }
+    if (state.user.balance < cost()) { toast(`🪙 ${t('videoCost')}: ${cost()} · ${t('balance')}: ${state.user.balance}`, 'err'); return; }
+    busy = true; haptic('medium');
+    const btn = sheet.querySelector('#video-gen');
+    btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${t('videoGenerating')}`;
+    sheet.querySelector('#video-out').innerHTML = statusHtml({ status:'queued' });
+    try {
+      const r = await api('/api/video/generate', { method:'POST', body:{
+        prompt, ratio, duration, resolution,
+        idempotencyKey: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random() } });
+      setBalance(r.balance);
+      sheet.querySelector('#video-out').innerHTML = statusHtml(r.job);
+      loadRecent();
+      if (r.job.status === 'queued' || r.job.status === 'running') await pollJob(r.job.id);
+      else if (r.job.status === 'succeeded') hapticOk();
+    } catch (e) {
+      if (e.data) {
+        setBalance(e.data.balance);
+        sheet.querySelector('#video-out').innerHTML = e.data.job ? statusHtml(e.data.job)
+          : `<div class="notice" style="margin:0">⚠️ ${esc(e.message)}</div>`;
+      } else {
+        sheet.querySelector('#video-out').innerHTML = `<div class="notice" style="margin:0">⚠️ ${esc(e.message)}</div>`;
+      }
+      toast(e.message, 'err');
+      loadRecent();
+    } finally {
+      busy = false;
+      if (!cancelled) { btn.disabled = !configured; paintCost(); }
+    }
+  };
+  loadRecent();
+}
 async function viewTools(v) {
   const tools = await loadTools();
   v.innerHTML = `<h1 class="page">${t('toolsTitle')}</h1><p class="sub">${t('toolsSub')}</p>
     ${state.config && !state.config.aiConfigured ? `<div class="notice">⚙️ ${t('setupNeeded')}: AI_API_KEY</div>` : ''}
-    <div class="tools-grid">${tools.map(toolCard).join('')}</div>`;
+    ${videoCardHtml()}
+    <div class="tools-grid" style="margin-top:14px">${tools.map(toolCard).join('')}</div>`;
   bindTools(v);
+  bindVideoButtons(v);
 }
 function openTool(toolId) {
   const tool = state.tools.find(x => x.id === toolId); if (!tool) return;

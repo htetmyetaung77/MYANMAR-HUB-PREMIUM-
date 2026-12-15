@@ -330,3 +330,23 @@ textarea.ta:focus,input.in:focus,select.in:focus{border-color:#818cf8;box-shadow
   .tool{padding:14px 12px 12px}
   .feedback-card .fb-stars{display:none}
 }
+
+/* AI Video (MiniMax) */
+.video-card{display:flex;align-items:center;gap:13px;width:100%;text-align:left;margin-top:14px;padding:16px 18px;
+  border-radius:22px;position:relative;overflow:hidden;transition:transform .15s;
+  background:linear-gradient(140deg,rgba(168,85,247,.28),rgba(37,99,235,.24) 55%,rgba(6,182,212,.18));
+  border:1px solid rgba(167,139,250,.5);box-shadow:0 16px 38px rgba(124,58,237,.32)}
+.video-card:active{transform:scale(.975)}
+.video-card .vc-icon{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;font-size:24px;flex:none;
+  background:linear-gradient(140deg,#a855f7,#2563eb);box-shadow:0 12px 26px rgba(168,85,247,.45),0 0 0 1px rgba(255,255,255,.22) inset}
+.video-card .vc-text{flex:1;min-width:0}
+.video-card .vc-text b{display:block;font-size:15.5px;font-weight:900;line-height:1.45}
+.video-card .vc-text small{display:block;color:#d8dcf5;font-size:12.5px;margin-top:2px;line-height:1.55}
+.video-card .arrow{color:var(--muted);font-size:19px}
+.video-player{width:100%;max-height:62dvh;border-radius:19px;background:#000;border:1px solid rgba(148,163,255,.35);
+  box-shadow:var(--shadow)}
+.video-status{display:flex;align-items:center;gap:11px;padding:15px 17px;border-radius:17px;font-weight:800;font-size:14px;
+  background:rgba(99,102,241,.12);border:1px solid rgba(148,163,255,.4);color:#dbe2ff}
+.video-job{width:100%;text-align:left}
+.video-job:active{background:var(--card2)}
+@media (max-width:380px){.video-card .cost{display:none}}

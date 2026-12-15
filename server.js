@@ -29,6 +29,10 @@ const ENV = {
   aiKey: process.env.AI_API_KEY || '',
   aiBase: (process.env.AI_API_BASE_URL || 'https://api.cohere.ai/compatibility/v1').replace(/\/$/, ''),
   aiModel: process.env.AI_MODEL || 'command-a-03-2025',
+  minimaxKey: process.env.MINIMAX_API_KEY || '',
+  minimaxBase: (process.env.MINIMAX_API_BASE_URL || 'https://api.minimax.io').replace(/\/$/, ''),
+  minimaxVideoModel: process.env.MINIMAX_VIDEO_MODEL || 'MiniMax-H3-Lite',
+  videoDailyLimit: (() => { const n = Math.trunc(Number(process.env.VIDEO_DAILY_LIMIT)); return Number.isFinite(n) && n >= 0 && process.env.VIDEO_DAILY_LIMIT !== undefined ? n : 5; })(),
   databaseUrl: process.env.DATABASE_URL || '',
   allowDevAuth: process.env.ALLOW_DEV_AUTH === 'true',
   webappUrl: process.env.WEBAPP_URL || '',
@@ -201,6 +205,26 @@ CREATE TABLE IF NOT EXISTS feedback(
   created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_feedback_user_day ON feedback(user_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS video_generations(
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  prompt TEXT NOT NULL,
+  ratio TEXT NOT NULL CHECK(ratio IN ('9:16','16:9','1:1')),
+  duration INTEGER NOT NULL CHECK(duration = 5),
+  resolution TEXT NOT NULL CHECK(resolution IN ('480P','768P')),
+  status TEXT NOT NULL DEFAULT 'queued'
+    CHECK(status IN ('queued','running','succeeded','failed','cancelled')),
+  provider_task_id TEXT,
+  video_url TEXT,
+  credits_used INTEGER NOT NULL CHECK(credits_used >= 0),
+  refunded INTEGER NOT NULL DEFAULT 0 CHECK(refunded IN (0,1)),
+  error TEXT,
+  idempotency_key TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(user_id, idempotency_key));
+CREATE INDEX IF NOT EXISTS idx_video_user ON video_generations(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_video_status ON video_generations(user_id, status, created_at DESC);
 `;
 async function seed(client) {
   const plans = [
@@ -632,6 +656,119 @@ async function callAI(tool, input, language) {
   return text;
 }
 
+// ---------- AI Video (MiniMax official API) ----------
+// Provider list price: 480P $0.025/sec, 768P $0.04/sec (MiniMax-H3-Lite).
+// App credits are server-authoritative. Cheapest existing credit value is
+// PRO 1,000 credits / 15,000 MMK = 15 MMK/credit, so launch pricing is
+// 480P = 10 credits/sec (5s = 50) and 768P = 16 credits/sec (5s = 80)
+// to avoid selling video below provider cost.
+const VIDEO_CREDITS_PER_SEC = { '480P': 10, '768P': 16 };
+const VIDEO_RATIOS = ['9:16', '16:9', '1:1'];
+const VIDEO_DURATIONS = [5]; // launch MVP: 5 seconds only
+const videoConfigured = () => Boolean(ENV.minimaxKey);
+function publicVideoJob(row) {
+  if (!row) return null;
+  return {
+    id: row.id, prompt: row.prompt, ratio: row.ratio, duration: row.duration,
+    resolution: row.resolution, status: row.status, videoUrl: row.video_url || null,
+    creditsUsed: row.credits_used, refunded: Boolean(row.refunded),
+    error: row.error || null, createdAt: row.created_at, updatedAt: row.updated_at,
+  };
+}
+function videoProviderError() {
+  const e = new Error('AI Video provider is unavailable right now. Your credits were refunded if they were deducted. Please try again later.');
+  e.status = 502; e.code = 'VIDEO_PROVIDER_ERROR'; e.expose = true;
+  return e;
+}
+async function minimaxFetch(pathname, options = {}) {
+  let r;
+  try {
+    r = await fetch(`${ENV.minimaxBase}${pathname}`, {
+      method: options.method || 'GET',
+      headers: {
+        'Content-Type': 'application/json', Accept: 'application/json',
+        Authorization: `Bearer ${ENV.minimaxKey}`,
+      },
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      signal: AbortSignal.timeout(60000),
+    });
+  } catch { throw videoProviderError(); }
+  const raw = await r.text().catch(() => '');
+  let data = null;
+  try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+  const baseCode = data?.base_resp?.status_code;
+  if (!r.ok || !data || (baseCode !== undefined && Number(baseCode) !== 0)) throw videoProviderError();
+  return data;
+}
+function extractProviderTaskId(data) {
+  const id = data?.task_id || data?.task?.id || data?.task?.task_id || data?.id
+    || data?.data?.task_id || data?.data?.task?.id || data?.data?.id;
+  return id === undefined || id === null || id === '' ? null : String(id);
+}
+function normalizeVideoStatus(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (['succeeded', 'success', 'completed', 'complete', 'done'].includes(s)) return 'succeeded';
+  if (['failed', 'fail', 'error'].includes(s)) return 'failed';
+  if (['cancelled', 'canceled', 'cancel'].includes(s)) return 'cancelled';
+  if (['running', 'processing', 'in_progress', 'generating'].includes(s)) return 'running';
+  return 'queued';
+}
+function extractVideoUrl(data) {
+  const candidates = [
+    data?.task?.content?.url, data?.content?.url, data?.task?.video_url,
+    data?.video_url, data?.data?.task?.content?.url, data?.data?.content?.url,
+    data?.data?.video_url, data?.url,
+  ];
+  const url = candidates.find(u => typeof u === 'string' && /^https?:\/\//i.test(u));
+  return url || null;
+}
+// Terminal failure/cancel refund: row lock + refunded flag + idempotent
+// credit transaction make the refund happen exactly once, even when the
+// client polls repeatedly or two polls race.
+async function refundVideoJob(jobId, terminalStatus) {
+  return tx(async client => {
+    const job = await one('SELECT * FROM video_generations WHERE id=$1 FOR UPDATE', [jobId], client);
+    if (!job) return null;
+    if (job.refunded || job.status === 'succeeded') return { job, balance: await getBalance(job.user_id, client) };
+    const adj = await adjustCredits(client, job.user_id, job.credits_used, 'video_refund',
+      'AI Video refund', `video-refund:${job.id}`);
+    const updated = await one(
+      `UPDATE video_generations SET status=$1, refunded=1,
+         error='AI Video generation failed. Your credits were refunded.', updated_at=now()
+       WHERE id=$2 RETURNING *`,
+      [terminalStatus === 'cancelled' ? 'cancelled' : 'failed', job.id], client);
+    await log(job.user_id, 'video_refund', { jobId: job.id, credits: job.credits_used }, client);
+    return { job: updated, balance: adj.balance };
+  });
+}
+async function refreshVideoJob(job) {
+  if (!job || !['queued', 'running'].includes(job.status) || !job.provider_task_id || !videoConfigured()) return job;
+  let data;
+  try {
+    data = await minimaxFetch(`/v2/query/video_generation/${encodeURIComponent(job.provider_task_id)}`);
+  } catch {
+    return job; // transient provider/network error: keep polling, never refund on a query failure
+  }
+  const rawStatus = data?.task?.status || data?.status || data?.data?.task?.status || data?.data?.status;
+  const status = normalizeVideoStatus(rawStatus);
+  if (status === 'failed' || status === 'cancelled') {
+    const r = await refundVideoJob(job.id, status);
+    return r ? r.job : job;
+  }
+  if (status === 'succeeded') {
+    const videoUrl = extractVideoUrl(data);
+    if (!videoUrl) return job; // success without a URL yet: stay pollable
+    return one(
+      `UPDATE video_generations SET status='succeeded', video_url=$1, error=NULL, updated_at=now()
+       WHERE id=$2 AND status IN ('queued','running') RETURNING *`,
+      [videoUrl, job.id]) || one('SELECT * FROM video_generations WHERE id=$1', [job.id]);
+  }
+  if (status !== job.status) {
+    return one('UPDATE video_generations SET status=$1, updated_at=now() WHERE id=$2 RETURNING *', [status, job.id]) || job;
+  }
+  return job;
+}
+
 // ---------- API ----------
 async function api(req, res, url) {
   const p = url.pathname;
@@ -642,7 +779,7 @@ async function api(req, res, url) {
       try {
         await pool.query('SELECT 1');
         if (!dbReady) await initDb();
-        return send(res, dbReady ? 200 : 503, dbReady ? { ok: true } : { ok: false, error: 'Database schema not ready yet' });
+        return send(res, dbReady ? 200 : 503, dbReady ? { ok: true, videoConfigured: videoConfigured() } : { ok: false, error: 'Database schema not ready yet' });
       } catch (e) {
         console.error('Health DB check failed:', e.message); return send(res, 503, { ok: false, error: 'Database unreachable' });
       }
@@ -651,6 +788,7 @@ async function api(req, res, url) {
       return send(res, 200, {
         botUsername: ENV.botUsername, devAuth: ENV.allowDevAuth,
         aiConfigured: Boolean(ENV.aiKey), telegramConfigured: Boolean(ENV.botToken),
+        videoConfigured: videoConfigured(), videoCreditsPerSec: VIDEO_CREDITS_PER_SEC, videoDailyLimit: ENV.videoDailyLimit,
         databaseConfigured: Boolean(ENV.databaseUrl),
         paymentMethods: PAYMENT_METHODS, creator: CREATOR, appVersion: APP_VERSION,
         dailyFreeCredits: await numSetting('daily_free_credits', 5),
@@ -739,6 +877,127 @@ async function api(req, res, url) {
       const user = await requireUser(req, res); if (!user) return;
       const rows = await query('SELECT id,tool_id,language,input,output,credits_used,created_at FROM ai_generations WHERE user_id=$1 AND saved=1 ORDER BY id DESC LIMIT 50', [user.id]);
       return send(res, 200, { history: rows });
+    }
+    if (p === '/api/video/generate' && method === 'POST') {
+      const user = await requireUser(req, res); if (!user) return;
+      if (!rateLimit('video:' + user.id, 20, 60000)) return fail(res, 429, 'Too many video requests. Wait a minute.');
+      const body = await readBody(req);
+      const prompt = String(body.prompt || '').trim();
+      if (!prompt || prompt.length > 2000) return fail(res, 400, 'Video prompt must be 1-2000 characters.');
+      const ratio = String(body.ratio || '9:16');
+      const resolution = String(body.resolution || '768P');
+      const duration = Number(body.duration);
+      if (!VIDEO_RATIOS.includes(ratio)) return fail(res, 400, 'ratio must be 9:16, 16:9 or 1:1');
+      if (!Object.prototype.hasOwnProperty.call(VIDEO_CREDITS_PER_SEC, resolution)) return fail(res, 400, 'resolution must be 480P or 768P');
+      if (!VIDEO_DURATIONS.includes(duration)) return fail(res, 400, 'duration must be 5 seconds');
+      const idem = String(body.idempotencyKey || crypto.randomUUID()).slice(0, 100);
+      const existing = await one('SELECT * FROM video_generations WHERE user_id=$1 AND idempotency_key=$2', [user.id, idem]);
+      if (existing) {
+        const refreshed = await refreshVideoJob(existing);
+        return send(res, 200, { job: publicVideoJob(refreshed), balance: await getBalance(user.id), duplicate: true });
+      }
+      if (!videoConfigured()) {
+        return fail(res, 503, 'AI Video is coming soon. Admin: set MINIMAX_API_KEY and add MiniMax balance to enable it. No credits were deducted.', 'SETUP_REQUIRED');
+      }
+      const active = await one(
+        "SELECT COUNT(*)::int c FROM video_generations WHERE user_id=$1 AND status IN ('queued','running')", [user.id]);
+      if (active.c >= 3) return fail(res, 429, 'You already have 3 videos generating. Wait for one to finish.');
+      const creditsUsed = VIDEO_CREDITS_PER_SEC[resolution] * duration;
+      // Reserve atomically: insert job + deduct in one transaction. A
+      // concurrent duplicate loses on UNIQUE(user_id,idempotency_key) and
+      // rolls back, so it can never double-charge or call the provider.
+      let reserved;
+      try {
+        reserved = await tx(async client => {
+          const again = await one('SELECT * FROM video_generations WHERE user_id=$1 AND idempotency_key=$2', [user.id, idem], client);
+          if (again) return { job: again, balance: await getBalance(user.id, client), duplicate: true };
+          // Serialize per-user video creation on the balance row so the
+          // daily cap cannot be raced. Failed/cancelled (refunded) jobs do
+          // not count, so a provider failure never blocks the user all day.
+          await query('INSERT INTO credit_balances(user_id,balance) VALUES($1,0) ON CONFLICT(user_id) DO NOTHING', [user.id], client);
+          await one('SELECT balance FROM credit_balances WHERE user_id=$1 FOR UPDATE', [user.id], client);
+          const todayCount = await one(
+            `SELECT COUNT(*)::int c FROM video_generations
+             WHERE user_id=$1 AND created_at::date = CURRENT_DATE
+               AND status IN ('queued','running','succeeded')`, [user.id], client);
+          if (todayCount.c >= ENV.videoDailyLimit) {
+            const e = new Error(`Daily AI Video limit reached (${ENV.videoDailyLimit} per day). Try again tomorrow. No credits were deducted.`);
+            e.code = 'VIDEO_DAILY_LIMIT'; e.status = 429; throw e;
+          }
+          const job = await one(
+            `INSERT INTO video_generations(user_id,prompt,ratio,duration,resolution,status,credits_used,idempotency_key)
+             VALUES($1,$2,$3,$4,$5,'queued',$6,$7) RETURNING *`,
+            [user.id, prompt, ratio, duration, resolution, creditsUsed, idem], client);
+          const adj = await adjustCredits(client, user.id, -creditsUsed, 'video_generation',
+            `AI Video ${resolution} ${duration}s`, `video:${user.id}:${idem}`);
+          await log(user.id, 'video_generation', { jobId: job.id, resolution, duration, credits: creditsUsed }, client);
+          return { job, balance: adj.balance, duplicate: false };
+        });
+      } catch (e) {
+        if (e.code === 'VIDEO_DAILY_LIMIT') return fail(res, 429, e.message, e.code);
+        if (e.code === 'INSUFFICIENT_CREDITS') {
+          return fail(res, 402, 'Not enough credits for AI Video. Claim daily credits or top up in Wallet.', 'INSUFFICIENT_CREDITS');
+        }
+        if (e.code === '23505') {
+          const dupJob = await one('SELECT * FROM video_generations WHERE user_id=$1 AND idempotency_key=$2', [user.id, idem]);
+          if (dupJob) return send(res, 200, { job: publicVideoJob(await refreshVideoJob(dupJob)), balance: await getBalance(user.id), duplicate: true });
+        }
+        throw e;
+      }
+      if (reserved.duplicate) {
+        return send(res, 200, { job: publicVideoJob(await refreshVideoJob(reserved.job)), balance: reserved.balance, duplicate: true });
+      }
+      let providerData;
+      try {
+        providerData = await minimaxFetch('/v2/video_generation', {
+          method: 'POST',
+          body: {
+            model: ENV.minimaxVideoModel,
+            content: [{ type: 'text', text: prompt }],
+            resolution, duration, ratio, generate_audio: true,
+          },
+        });
+      } catch {
+        const refunded = await refundVideoJob(reserved.job.id, 'failed');
+        return send(res, 502, {
+          error: 'AI Video could not be started. Your credits were refunded. Please try again later.',
+          code: 'VIDEO_PROVIDER_ERROR',
+          job: publicVideoJob(refunded?.job || reserved.job),
+          balance: refunded?.balance ?? await getBalance(user.id),
+        });
+      }
+      const providerTaskId = extractProviderTaskId(providerData);
+      if (!providerTaskId) {
+        const refunded = await refundVideoJob(reserved.job.id, 'failed');
+        return send(res, 502, {
+          error: 'AI Video could not be started. Your credits were refunded. Please try again later.',
+          code: 'VIDEO_PROVIDER_ERROR',
+          job: publicVideoJob(refunded?.job || reserved.job),
+          balance: refunded?.balance ?? await getBalance(user.id),
+        });
+      }
+      const providerStatus = normalizeVideoStatus(
+        providerData?.task?.status || providerData?.status || providerData?.data?.task?.status || providerData?.data?.status);
+      const job = await one(
+        'UPDATE video_generations SET provider_task_id=$1, status=$2, updated_at=now() WHERE id=$3 RETURNING *',
+        [providerTaskId, providerStatus === 'succeeded' ? 'running' : providerStatus, reserved.job.id]);
+      // A provider may already be terminal on create; refresh once so a
+      // failed job refunds immediately instead of waiting for a poll.
+      const refreshed = await refreshVideoJob(job);
+      return send(res, 201, { job: publicVideoJob(refreshed), balance: await getBalance(user.id), duplicate: false });
+    }
+    if (p === '/api/video/jobs' && method === 'GET') {
+      const user = await requireUser(req, res); if (!user) return;
+      const rows = await query('SELECT * FROM video_generations WHERE user_id=$1 ORDER BY id DESC LIMIT 20', [user.id]);
+      return send(res, 200, { jobs: rows.map(publicVideoJob), balance: await getBalance(user.id), videoConfigured: videoConfigured() });
+    }
+    const videoJobMatch = p.match(/^\/api\/video\/jobs\/(\d+)$/);
+    if (videoJobMatch && method === 'GET') {
+      const user = await requireUser(req, res); if (!user) return;
+      const job = await one('SELECT * FROM video_generations WHERE id=$1 AND user_id=$2', [Number(videoJobMatch[1]), user.id]);
+      if (!job) return fail(res, 404, 'Video job not found');
+      const refreshed = await refreshVideoJob(job);
+      return send(res, 200, { job: publicVideoJob(refreshed), balance: await getBalance(user.id) });
     }
     if (p === '/api/wallet' && method === 'GET') {
       const user = await requireUser(req, res); if (!user) return;

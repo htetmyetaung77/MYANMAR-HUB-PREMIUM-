@@ -25,6 +25,12 @@ services:
         value: https://api.cohere.ai/compatibility/v1
       - key: AI_MODEL
         value: command-a-03-2025
+      - key: MINIMAX_API_BASE_URL
+        value: https://api.minimax.io
+      - key: MINIMAX_VIDEO_MODEL
+        value: MiniMax-H3-Lite
+      - key: VIDEO_DAILY_LIMIT
+        value: "5"
       # --- filled in by you in the Render dashboard ---
       # DATABASE_URL: connection string of a free Neon Postgres database
       # (https://neon.tech -> create project -> copy the pooled connection string)
@@ -37,6 +43,10 @@ services:
       - key: ADMIN_TELEGRAM_IDS
         sync: false
       - key: AI_API_KEY
+        sync: false
+      # MiniMax AI Video key (optional until the owner creates a MiniMax
+      # account, adds balance, and approves production deploy).
+      - key: MINIMAX_API_KEY
         sync: false
       - key: WEBAPP_URL
         sync: false

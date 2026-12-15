@@ -41,6 +41,10 @@ KBZPay / WavePay / AYA Pay manual payment verification၊ referral system နဲ
 - 🌐 မြန်မာ Unicode default + English switcher (Settings/Profile မှာ)
 - ℹ️ Profile မှာ About & Help / FAQ — credits အလုပ်လုပ်ပုံ၊ KBZPay/WavePay/AYA Pay နဲ့ ဝယ်နည်း
   (admin verification), referral နဲ့ support လမ်းညွှန်၊ app version နဲ့ **Creator by HTET MYET AUNG** credit
+- 🎬 AI Video (MiniMax official API) — စာသားကနေ အသံပါ video အတို ဖန်တီးခြင်း
+  (launch MVP: ၅ စက္ကန့်သာ၊ 9:16 / 16:9 / 1:1၊ 480P / 768P၊ polling + video player/download၊
+  recent jobs၊ provider fail ဖြစ်ရင် credits အလိုအလျောက် ပြန်အမ်းခြင်း၊
+  တစ်နေ့ user တစ်ယောက် video အရေအတွက် ကန့်သတ်ချက်)
 - 💬 Feedback — Home နဲ့ Profile မှာ **💬 Feedback ပေးရန်** button ပါပြီး ⭐ rating (1–5)၊
   category (အထွေထွေ / Bug / Feature အကြံပြု / Payment / အခြား) နဲ့ စာသား (optional) ပို့နိုင်ပါတယ်
   (တစ်နေ့ အများဆုံး ၅ ကြိမ်)။ ပို့လိုက်တာနဲ့ Admin ဆီ Bot ကနေ အသိပေးစာ တန်းရောက်ပြီး
@@ -49,7 +53,7 @@ KBZPay / WavePay / AYA Pay manual payment verification၊ referral system နဲ
   💬 Feedback button ကနေလည်း တိုက်ရိုက် ဝင်နိုင်ပါတယ်
 
 Database tables: `users, user_profiles, subscriptions, plans, credit_balances, credit_transactions,
-ai_generations, payment_requests, referrals, referral_rewards, credit_packages, admin_settings, activity_logs, feedback`
+ai_generations, video_generations, payment_requests, referrals, referral_rewards, credit_packages, admin_settings, activity_logs, feedback`
 
 ## အဆင့်ဆင့် Setup လုပ်နည်း
 
@@ -62,6 +66,27 @@ ai_generations, payment_requests, referrals, referral_rewards, credit_packages, 
 ### ၂။ AI API Key ရယူပါ
 OpenAI (သို့) OpenRouter လို OpenAI-compatible provider ဆီက API key ယူပါ။
 Key မထည့်ရသေးရင် app က fake result မပြဘဲ setup message ပဲ ပြပါမယ်၊ credit လည်း မဖြတ်ပါ။
+
+### ၂.၁။ AI Video (MiniMax) Setup
+AI Video tool က MiniMax official API (`MiniMax-H3-Lite`) ကို သုံးပါတယ်။
+Server environment variables (key ကို chat/Git ထဲ လုံးဝ မထည့်ပါနဲ့):
+
+```
+MINIMAX_API_KEY=            # MiniMax pay-as-you-go API key (server env only)
+MINIMAX_API_BASE_URL=https://api.minimax.io
+MINIMAX_VIDEO_MODEL=MiniMax-H3-Lite
+VIDEO_DAILY_LIMIT=5         # per-user daily video cap (failed/refunded jobs မရေတွက်ပါ)
+```
+
+- Provider စျေး: 480P **$0.025/စက္ကန့်**၊ 768P **$0.04/စက္ကန့်**
+- App credits: 480P **10 credits/စက္ကန့်** (၅ စက္ကန့် = **50 credits**)၊
+  768P **16 credits/စက္ကန့်** (၅ စက္ကန့် = **80 credits**)
+  (အသက်သာဆုံး credit တန်ဖိုး PRO 1,000 credits / 15,000 MMK = 15 MMK/credit နဲ့
+  တွက်ပြီး provider cost အောက် မရောင်းမိအောင် သတ်မှတ်ထားပါတယ်)
+- `MINIMAX_API_KEY` မထည့်ရသေးရင် tool က “coming soon / setup required” ပြပြီး
+  credits လုံးဝ မဖြတ်ပါ။
+- ⚠️ Production မှာ ဖွင့်ဖို့ MiniMax account + balance လိုပြီး deploy အတွက်
+  owner ရဲ့ သီးခြား approval လိုပါတယ်။
 
 ### ၃။ Local မှာ စမ်းရန်
 ```bash

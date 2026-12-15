@@ -70,6 +70,43 @@ async function main() {
   const tgPort = tgMock.address().port;
   const tgSentTo = chatId => tgCalls.filter(c => c.method === 'sendMessage' && String(c.payload.chat_id) === String(chatId));
 
+  // mock MiniMax official video API
+  let videoCreateMode = 'ok';
+  let failTerminalQueries = 0;
+  const videoCreates = [];
+  const minimaxMock = http.createServer((req, res) => {
+    let body = ''; req.on('data', c => body += c);
+    req.on('end', () => {
+      const payload = JSON.parse(body || '{}');
+      if (req.method === 'POST' && req.url === '/v2/video_generation') {
+        videoCreates.push({ payload, auth: req.headers.authorization });
+        if (videoCreateMode === 'fail') {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: { message: 'mock provider failure with secret-looking detail' } }));
+        }
+        const prompt = payload.content?.[0]?.text || '';
+        const taskId = prompt.includes('fail-terminal') ? 'task-fail-terminal' : `task-ok-${videoCreates.length}`;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ task_id: taskId, status: 'queued' }));
+      }
+      const q = req.url.match(/^\/v2\/query\/video_generation\/(.+)$/);
+      if (req.method === 'GET' && q) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (decodeURIComponent(q[1]) === 'task-fail-terminal') {
+          // first query (immediate post-create refresh) still running,
+          // later polls terminal-fail so the poll-refund path is exercised
+          failTerminalQueries++;
+          return res.end(JSON.stringify({ task: { status: failTerminalQueries === 1 ? 'running' : 'failed' } }));
+        }
+        return res.end(JSON.stringify({ task: { status: 'succeeded', content: { url: 'https://example.com/video.mp4' } } }));
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not found' }));
+    });
+  });
+  await new Promise(r => minimaxMock.listen(0, r));
+  const minimaxPort = minimaxMock.address().port;
+
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mah-test-'));
   const port = 18765;
   const pgPort = 20000 + Math.floor(Math.random() * 20000);
@@ -109,7 +146,7 @@ async function main() {
   const databaseUrl = `postgresql://postgres:test-password@127.0.0.1:${pgPort}/mah_test`;
 
   let app;
-  const spawnApp = () => {
+  const spawnApp = (extraEnv = {}) => {
     app = spawn('node', ['server.js'], {
       cwd: path.join(__dirname, '..'),
       env: { ...process.env, PORT: String(port), BOT_TOKEN, BOT_USERNAME: 'MyanmarAIHubBot',
@@ -117,7 +154,9 @@ async function main() {
         AI_API_KEY: 'test-key', AI_API_BASE_URL: `http://127.0.0.1:${aiPort}/v1`, AI_MODEL: 'test-model',
         DATABASE_URL: databaseUrl, ALLOW_DEV_AUTH: 'false',
         WEBAPP_URL: 'https://myanmar-ai-hub.example.com',
-        TELEGRAM_API_BASE_URL: `http://127.0.0.1:${tgPort}` },
+        TELEGRAM_API_BASE_URL: `http://127.0.0.1:${tgPort}`,
+        MINIMAX_API_KEY: '', MINIMAX_API_BASE_URL: `http://127.0.0.1:${minimaxPort}`,
+        MINIMAX_VIDEO_MODEL: 'MiniMax-H3-Lite', VIDEO_DAILY_LIMIT: '5', ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     app.stderr.on('data', d => process.stderr.write('[app] ' + d));
@@ -153,6 +192,15 @@ async function main() {
     const user1 = await call('/api/auth/telegram', { method: 'POST', body: { initData: makeInitData({ id: 222222, first_name: 'Htet', username: 'htet' }) } });
     check('User auth + welcome credits', user1.status === 200 && user1.data.user.balance === 10, `(balance=${user1.data.user.balance})`);
     const t1 = user1.data.token, ta = admin.data.token;
+
+    check('Video unconfigured in config/health booleans only',
+      cfg.data.videoConfigured === false && !JSON.stringify(cfg.data).includes('MINIMAX_API_KEY'));
+    const videoUnconfigured = await call('/api/video/generate', { method: 'POST', token: t1,
+      body: { prompt: 'Yangon sunset', ratio: '9:16', duration: 5, resolution: '768P', idempotencyKey: 'video-unconfigured' } });
+    const meUnconfigured = await call('/api/me', { token: t1 });
+    check('Video unconfigured -> 503 setup, no deduction, no provider call',
+      videoUnconfigured.status === 503 && meUnconfigured.data.user.balance === 10 && videoCreates.length === 0,
+      `(status=${videoUnconfigured.status} balance=${meUnconfigured.data.user.balance} creates=${videoCreates.length})`);
 
     const tools = await call('/api/tools', { token: t1 });
     check('10 AI tools', tools.data.tools.length === 10);
@@ -215,7 +263,7 @@ async function main() {
     // --- restart persistence: kill the app server, restart against same DB ---
     app.kill();
     await new Promise(r => app.on('exit', r));
-    spawnApp();
+    spawnApp({ MINIMAX_API_KEY: 'test-minimax-key', VIDEO_DAILY_LIMIT: '2' });
     let healthy2 = false;
     for (let i = 0; i < 100; i++) {
       try { const h = await fetch(base + '/api/health'); if (h.ok && (await h.json()).ok) { healthy2 = true; break; } } catch {}
@@ -445,6 +493,105 @@ async function main() {
     const bc2 = await call('/api/admin/broadcast', { method: 'POST', token: ta, body: { message: 'QA broadcast again' } });
     check('Broadcast double-send guard (30s)', (bc1.status === 200 || bc1.status === 429) && bc2.status === 429, `(${bc1.status}/${bc2.status})`);
 
+    // --- AI Video (MiniMax mock): pricing 480P=50, 768P=80 credits / 5s ---
+    const cfgVideo = await call('/api/config');
+    check('Video configured boolean + pricing in config (no key leaked)',
+      cfgVideo.data.videoConfigured === true
+      && cfgVideo.data.videoCreditsPerSec['480P'] === 10
+      && cfgVideo.data.videoCreditsPerSec['768P'] === 16
+      && cfgVideo.data.videoDailyLimit === 2
+      && !JSON.stringify(cfgVideo.data).includes('test-minimax-key'));
+
+    const videoPoor = await call('/api/auth/telegram', { method: 'POST', body: { initData: makeInitData({ id: 777777, first_name: 'VideoPoor' }) } });
+    const videoInsufficient = await call('/api/video/generate', { method: 'POST', token: videoPoor.data.token,
+      body: { prompt: 'tea shop', ratio: '9:16', duration: 5, resolution: '768P', idempotencyKey: 'video-poor-1' } });
+    check('Video insufficient credits -> 402, no provider call',
+      videoInsufficient.status === 402 && videoCreates.length === 0,
+      `(status=${videoInsufficient.status} creates=${videoCreates.length})`);
+
+    const videoUser = await call('/api/auth/telegram', { method: 'POST', body: { initData: makeInitData({ id: 888888, first_name: 'VideoUser' }) } });
+    const tv = videoUser.data.token;
+    const allUsersVideo = await call('/api/admin/users', { token: ta });
+    const videoRow = allUsersVideo.data.users.find(u => String(u.telegram_id) === '888888');
+    const grant = await call(`/api/admin/users/${videoRow.id}/credits`, { method: 'POST', token: ta, body: { amount: 500 } });
+    check('Video test user granted credits (510)', grant.status === 200 && grant.data.balance === 510,
+      `(balance=${grant.data.balance})`);
+
+    const videoBadDuration = await call('/api/video/generate', { method: 'POST', token: tv,
+      body: { prompt: 'tea shop', ratio: '9:16', duration: 10, resolution: '768P', idempotencyKey: 'video-bad-duration' } });
+    check('Video 10s rejected at launch (5s only), no provider call',
+      videoBadDuration.status === 400 && videoCreates.length === 0);
+
+    const videoOk = await call('/api/video/generate', { method: 'POST', token: tv,
+      body: { prompt: 'Yangon tea shop at sunset', ratio: '9:16', duration: 5, resolution: '768P', idempotencyKey: 'video-ok-1' } });
+    check('Video create deducts 80 credits (768P 5s)',
+      videoOk.status === 201 && videoOk.data.balance === 430 && videoOk.data.job.creditsUsed === 80,
+      `(status=${videoOk.status} balance=${videoOk.data.balance})`);
+    check('MiniMax create payload contract',
+      videoCreates.length === 1
+      && videoCreates[0].auth === 'Bearer test-minimax-key'
+      && videoCreates[0].payload.model === 'MiniMax-H3-Lite'
+      && videoCreates[0].payload.content[0].type === 'text'
+      && videoCreates[0].payload.resolution === '768P'
+      && videoCreates[0].payload.duration === 5
+      && videoCreates[0].payload.ratio === '9:16'
+      && videoCreates[0].payload.generate_audio === true);
+    const videoPoll = await call(`/api/video/jobs/${videoOk.data.job.id}`, { token: tv });
+    check('Video poll succeeds with URL',
+      videoPoll.status === 200 && videoPoll.data.job.status === 'succeeded'
+      && videoPoll.data.job.videoUrl === 'https://example.com/video.mp4'
+      && videoPoll.data.balance === 430);
+    const videoDup = await call('/api/video/generate', { method: 'POST', token: tv,
+      body: { prompt: 'Yangon tea shop at sunset', ratio: '9:16', duration: 5, resolution: '768P', idempotencyKey: 'video-ok-1' } });
+    check('Video duplicate idempotency: no double charge/create',
+      videoDup.status === 200 && videoDup.data.duplicate === true
+      && videoDup.data.job.id === videoOk.data.job.id
+      && videoDup.data.balance === 430 && videoCreates.length === 1);
+
+    videoCreateMode = 'fail';
+    const videoCreateFail = await call('/api/video/generate', { method: 'POST', token: tv,
+      body: { prompt: 'provider will fail', ratio: '16:9', duration: 5, resolution: '480P', idempotencyKey: 'video-create-fail' } });
+    videoCreateMode = 'ok';
+    check('Video provider create failure refunds 50 credits, no raw error leaked',
+      videoCreateFail.status === 502 && videoCreateFail.data.balance === 430
+      && videoCreateFail.data.job.status === 'failed' && videoCreateFail.data.job.refunded === true
+      && !JSON.stringify(videoCreateFail.data).includes('secret-looking'),
+      `(status=${videoCreateFail.status} balance=${videoCreateFail.data.balance})`);
+
+    const videoTerminal = await call('/api/video/generate', { method: 'POST', token: tv,
+      body: { prompt: 'fail-terminal scene', ratio: '1:1', duration: 5, resolution: '480P', idempotencyKey: 'video-terminal-fail' } });
+    check('Video terminal-fail job deducts 50 first',
+      videoTerminal.status === 201 && videoTerminal.data.balance === 380,
+      `(balance=${videoTerminal.data.balance})`);
+    const videoTerminalPoll = await call(`/api/video/jobs/${videoTerminal.data.job.id}`, { token: tv });
+    const videoTerminalPoll2 = await call(`/api/video/jobs/${videoTerminal.data.job.id}`, { token: tv });
+    check('Video terminal failed poll refunds exactly once',
+      videoTerminalPoll.data.job.status === 'failed' && videoTerminalPoll.data.job.refunded === true
+      && videoTerminalPoll.data.balance === 430 && videoTerminalPoll2.data.balance === 430,
+      `(${videoTerminalPoll.data.balance}/${videoTerminalPoll2.data.balance})`);
+
+    // Daily cap = 2 in this test run; only the 1 succeeded job counts so
+    // far (create-fail + terminal-fail were refunded and must not block).
+    const videoSecond = await call('/api/video/generate', { method: 'POST', token: tv,
+      body: { prompt: 'second good video', ratio: '9:16', duration: 5, resolution: '480P', idempotencyKey: 'video-ok-2' } });
+    check('Refunded jobs do not count toward daily cap (2nd success allowed, -50)',
+      videoSecond.status === 201 && videoSecond.data.balance === 380,
+      `(status=${videoSecond.status} balance=${videoSecond.data.balance})`);
+    const createsBeforeCap = videoCreates.length;
+    const videoCapped = await call('/api/video/generate', { method: 'POST', token: tv,
+      body: { prompt: 'third video today', ratio: '9:16', duration: 5, resolution: '480P', idempotencyKey: 'video-capped' } });
+    const meCapped = await call('/api/me', { token: tv });
+    check('Daily video cap -> 429 before deduction/provider call',
+      videoCapped.status === 429 && videoCapped.data.code === 'VIDEO_DAILY_LIMIT'
+      && meCapped.data.user.balance === 380 && videoCreates.length === createsBeforeCap,
+      `(status=${videoCapped.status} balance=${meCapped.data.user.balance})`);
+    const videoJobs = await call('/api/video/jobs', { token: tv });
+    check('Video recent jobs list (4 jobs, own only)',
+      videoJobs.status === 200 && videoJobs.data.jobs.length === 4,
+      `(jobs=${videoJobs.data.jobs?.length})`);
+    const videoOtherUser = await call(`/api/video/jobs/${videoOk.data.job.id}`, { token: t1 });
+    check('Video job of another user -> 404', videoOtherUser.status === 404);
+
     const stFb = await call('/api/admin/statistics', { token: ta });
     check('Statistics includes feedback summary',
       stFb.data.feedback?.total === 6 && stFb.data.feedback?.averageRating === 4.2
@@ -454,6 +601,7 @@ async function main() {
     if (pgProc) pgProc.kill('SIGTERM');
     ai.close();
     tgMock.close();
+    minimaxMock.close();
     await new Promise(r => setTimeout(r, 1500));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
