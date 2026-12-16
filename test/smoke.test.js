@@ -310,6 +310,18 @@ async function main() {
 
     const stats = await call('/api/admin/stats', { token: ta });
     check('Admin stats', stats.status === 200 && stats.data.totalUsers === 3 && stats.data.totalGenerations === 1);
+    // Admin/owner unlimited: premium tool free repeatedly, balance untouched
+    const adminTools = await call('/api/tools', { token: ta });
+    check('Admin tools list shows 0 cost / unlimited', adminTools.data.unlimited === true
+      && adminTools.data.tools.every(t => t.cost === 0 && t.premium === false));
+    const adminGen1 = await call('/api/ai/generate', { method: 'POST', token: ta, body: { toolId: 'marketing', input: 'tea shop', language: 'en', idempotencyKey: 'admin-gen-1' } });
+    const adminGen2 = await call('/api/ai/generate', { method: 'POST', token: ta, body: { toolId: 'marketing', input: 'coffee shop', language: 'en', idempotencyKey: 'admin-gen-2' } });
+    check('Admin premium AI tool free repeatedly, no deduction (balance 10)',
+      adminGen1.status === 200 && adminGen2.status === 200
+      && adminGen1.data.creditsUsed === 0 && adminGen2.data.creditsUsed === 0
+      && adminGen1.data.balance === 10 && adminGen2.data.balance === 10,
+      `(s=${adminGen1.status}/${adminGen2.status} b=${adminGen1.data.balance}/${adminGen2.data.balance})`);
+
     const hist = await call('/api/history', { token: t1 });
     check('Generation history saved', hist.data.history.length === 1);
     const home = await fetch(base + '/');
@@ -439,17 +451,17 @@ async function main() {
     const st = await call('/api/admin/statistics', { token: ta });
     const s = st.data;
     check('Statistics users/generations', st.status === 200 && s.totalUsers === 5 && s.newUsersToday === 5
-      && s.newUsers7d === 5 && s.newUsers30d === 5 && s.activeUsers7d === 1
-      && s.totalGenerations === 1 && s.generationsToday === 1, JSON.stringify({ u: s.totalUsers, g: s.totalGenerations }));
+      && s.newUsers7d === 5 && s.newUsers30d === 5 && s.activeUsers7d === 2
+      && s.totalGenerations === 3 && s.generationsToday === 3, JSON.stringify({ u: s.totalUsers, g: s.totalGenerations }));
     check('Statistics credits issued/spent', s.creditsIssued === 195 && s.creditsSpent === 1,
       `(issued=${s.creditsIssued} spent=${s.creditsSpent})`);
     check('Statistics payments + revenue', s.payments.pending === 0 && s.payments.approved === 1
       && s.payments.rejected === 0 && s.payments.approvedRevenueMmk === 3000 && s.payments.approvedRevenue30dMmk === 3000);
     check('Statistics referrals + plans + top tools', s.referralCount === 2 && s.referralRewardsIssued === 40
       && s.subscriptionsByPlan.find(x => x.plan_id === 'free')?.users === 5
-      && s.topTools[0]?.tool_id === 'fb-caption' && s.topTools[0]?.generations === 1);
+      && s.topTools[0]?.tool_id === 'marketing' && s.topTools[0]?.generations === 2);
     check('Statistics 14-day series', s.dailySeries.length === 14
-      && s.dailySeries[13].new_users === 5 && s.dailySeries[13].generations === 1
+      && s.dailySeries[13].new_users === 5 && s.dailySeries[13].generations === 3
       && s.broadcastRecipients === 5);
 
     // --- Feedback ---
@@ -860,6 +872,21 @@ async function main() {
       && agnesListSlowListed?.videoUrl === 'https://example.com/agnes-video.mp4'
       && agnesJobsRefreshed.data.balance === 360,
       `(jobs=${agnesJobsRefreshed.data.jobs?.length} job=${agnesListSlowListed?.status} balance=${agnesJobsRefreshed.data.balance})`);
+
+    // Admin/owner unlimited video: balance 10 (<50), 6 videos > daily limit 5, all free
+    let adminVideoOk = true; const adminVideoBalances = [];
+    for (let i = 1; i <= 6; i++) {
+      const av = await call('/api/video/generate', { method: 'POST', token: ta,
+        body: { prompt: `admin free video ${i}`, ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: `admin-video-${i}` } });
+      adminVideoBalances.push(av.data.balance);
+      if (!(av.status === 201 && av.data.job.creditsUsed === 0 && av.data.balance === 10)) adminVideoOk = false;
+      if (av.data.job?.id) await call(`/api/video/jobs/${av.data.job.id}`, { token: ta }); // complete -> free global guard
+    }
+    check('Admin video free with balance<50, bypasses daily limit (6 videos, balance stays 10)',
+      adminVideoOk, `(balances=${adminVideoBalances.join('/')})`);
+    const meAdmin = await call('/api/me', { token: ta });
+    check('Admin publicUser unlimited flag, real balance not faked',
+      meAdmin.data.user.unlimited === true && meAdmin.data.user.isAdmin === true && meAdmin.data.user.balance === 10);
 
     const stFb = await call('/api/admin/statistics', { token: ta });
     check('Statistics includes feedback summary',

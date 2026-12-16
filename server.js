@@ -465,7 +465,7 @@ async function publicUser(user) {
     id: user.id, telegramId: user.telegram_id, username: user.username,
     firstName: user.first_name, lastName: user.last_name, photoUrl: user.photo_url,
     referralCode: user.referral_code, language: profile ? profile.language : 'my',
-    balance: await getBalance(user.id), isAdmin: isAdmin(user),
+    balance: await getBalance(user.id), isAdmin: isAdmin(user), unlimited: isAdmin(user),
     plan: { id: plan.id, name: plan.name },
   };
 }
@@ -930,7 +930,8 @@ async function api(req, res, url) {
     }
     if (p === '/api/tools' && method === 'GET') {
       const user = await requireUser(req, res); if (!user) return;
-      return send(res, 200, { tools: (await getTools()).filter(t => t.enabled).map(({ prompt, ...t }) => t), plan: (await currentPlan(user.id)).id });
+      const admin = isAdmin(user);
+      return send(res, 200, { tools: (await getTools()).filter(t => t.enabled).map(({ prompt, ...t }) => admin ? { ...t, cost: 0, premium: false } : t), plan: (await currentPlan(user.id)).id, unlimited: admin });
     }
     if (p === '/api/ai/generate' && method === 'POST') {
       const user = await requireUser(req, res); if (!user) return;
@@ -948,18 +949,20 @@ async function api(req, res, url) {
       const dbIdem = `${user.id}:${idem}`;
       const existing = await one('SELECT * FROM ai_generations WHERE idempotency_key IN ($1,$2) AND user_id=$3', [idem, dbIdem, user.id]);
       if (existing) return send(res, 200, { output: existing.output, balance: await getBalance(user.id), creditsUsed: existing.credits_used, duplicate: true });
-      if (tool.premium && (await currentPlan(user.id)).id === 'free') return fail(res, 403, 'This is a premium tool. Upgrade to BASIC or PRO to use it.', 'PREMIUM_REQUIRED');
-      if (await getBalance(user.id) < tool.cost) return fail(res, 402, 'Not enough credits. Claim daily credits or top up in Wallet.', 'INSUFFICIENT_CREDITS');
+      const admin = isAdmin(user);
+      const cost = admin ? 0 : tool.cost; // admin/owner: unlimited free use, balance untouched
+      if (!admin && tool.premium && (await currentPlan(user.id)).id === 'free') return fail(res, 403, 'This is a premium tool. Upgrade to BASIC or PRO to use it.', 'PREMIUM_REQUIRED');
+      if (!admin && await getBalance(user.id) < tool.cost) return fail(res, 402, 'Not enough credits. Claim daily credits or top up in Wallet.', 'INSUFFICIENT_CREDITS');
       const output = await callAI(tool, input, language); // throws before any deduction on failure/setup
       let result;
       try {
         result = await tx(async client => {
         const again = await one('SELECT * FROM ai_generations WHERE idempotency_key IN ($1,$2) AND user_id=$3', [idem, dbIdem, user.id], client);
         if (again) return { balance: await getBalance(user.id, client), duplicate: true };
-        const adj = await adjustCredits(client, user.id, -tool.cost, 'ai_generation', tool.id, `gen:${user.id}:${idem}`);
+        const adj = await adjustCredits(client, user.id, -cost, 'ai_generation', tool.id, `gen:${user.id}:${idem}`);
         await query('INSERT INTO ai_generations(user_id,tool_id,language,input,output,credits_used,saved,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
-          [user.id, tool.id, language, input, output, tool.cost, body.save === false ? 0 : 1, dbIdem], client);
-        await log(user.id, 'ai_generation', { tool: tool.id, cost: tool.cost }, client);
+          [user.id, tool.id, language, input, output, cost, body.save === false ? 0 : 1, dbIdem], client);
+        await log(user.id, 'ai_generation', { tool: tool.id, cost, admin }, client);
         return { balance: adj.balance, duplicate: false };
         });
       } catch (e) {
@@ -970,7 +973,7 @@ async function api(req, res, url) {
         if (!existing2) throw e;
         return send(res, 200, { output: existing2.output, balance: await getBalance(user.id), creditsUsed: existing2.credits_used, duplicate: true });
       }
-      return send(res, 200, { output, balance: result.balance, creditsUsed: tool.cost, duplicate: result.duplicate });
+      return send(res, 200, { output, balance: result.balance, creditsUsed: cost, duplicate: result.duplicate });
     }
     if (p === '/api/history' && method === 'GET') {
       const user = await requireUser(req, res); if (!user) return;
@@ -1013,8 +1016,9 @@ async function api(req, res, url) {
       await reconcileActiveVideoJobs();
       const active = await one(
         "SELECT COUNT(*)::int c FROM video_generations WHERE user_id=$1 AND status IN ('queued','running')", [user.id]);
-      if (active.c >= 3) return fail(res, 429, 'You already have 3 videos generating. Wait for one to finish.');
-      const creditsUsed = creditsPerSec[resolution] * duration;
+      const admin = isAdmin(user); // admin/owner: free + no daily/per-user caps (global Agnes guard still applies)
+      if (!admin && active.c >= 3) return fail(res, 429, 'You already have 3 videos generating. Wait for one to finish.');
+      const creditsUsed = admin ? 0 : creditsPerSec[resolution] * duration;
       // Reserve atomically: insert job + deduct in one transaction. A
       // concurrent duplicate loses on UNIQUE(user_id,idempotency_key) and
       // rolls back, so it can never double-charge or call the provider.
@@ -1045,7 +1049,7 @@ async function api(req, res, url) {
             `SELECT COUNT(*)::int c FROM video_generations
              WHERE user_id=$1 AND created_at::date = CURRENT_DATE
                AND status IN ('queued','running','succeeded')`, [user.id], client);
-          if (todayCount.c >= ENV.videoDailyLimit) {
+          if (!admin && todayCount.c >= ENV.videoDailyLimit) {
             const e = new Error(`Daily AI Video limit reached (${ENV.videoDailyLimit} per day). Try again tomorrow. No credits were deducted.`);
             e.code = 'VIDEO_DAILY_LIMIT'; e.status = 429; throw e;
           }

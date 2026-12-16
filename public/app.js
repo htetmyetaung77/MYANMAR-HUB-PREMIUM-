@@ -14,7 +14,7 @@ const I18N = {
     inputLabel:'အကြောင်းအရာ ရိုက်ထည့်ပါ', inputPh:'ဥပမာ — မြန်မာရိုးရာ လက်ဖက်ရည်ဆိုင် အသစ်ဖွင့်မယ်၊ လူငယ်တွေ လာအောင် ရေးပေးပါ…',
     langLabel:'ဘာသာစကား', generate:'✨ Generate လုပ်မယ်', generating:'AI က ဖန်တီးနေပါတယ်…',
     copy:'📋 Copy', regen:'🔄 ပြန်ထုတ်မယ်', saveHist:'History မှာ သိမ်းမယ်', copied:'Copy လုပ်ပြီးပါပြီ ✅',
-    result:'ရလဒ်', premium:'PREMIUM', perUse:'credits / ကြိမ်',
+    result:'ရလဒ်', premium:'PREMIUM', perUse:'credits / ကြိမ်', adminFree:'Admin · အခမဲ့',
     walletTitle:'Wallet 💳', walletSub:'Credits, subscription plan နဲ့ payment မှတ်တမ်းများ',
     balance:'လက်ကျန် Credits', claimDaily:'🎁 Daily Free Credits ရယူမယ်',
     plans:'Subscription Plans', packages:'Credit Packages', buy:'ဝယ်ယူမယ်', month:'/ လ',
@@ -62,7 +62,7 @@ const I18N = {
     inputLabel:'Describe what you need', inputPh:'e.g. Opening a new traditional Myanmar tea shop for young customers…',
     langLabel:'Language', generate:'✨ Generate', generating:'AI is creating…',
     copy:'📋 Copy', regen:'🔄 Regenerate', saveHist:'Save to history', copied:'Copied ✅',
-    result:'Result', premium:'PREMIUM', perUse:'credits / use',
+    result:'Result', premium:'PREMIUM', perUse:'credits / use', adminFree:'Admin · FREE',
     walletTitle:'Wallet 💳', walletSub:'Credits, subscription plans and payment records',
     balance:'Available Credits', claimDaily:'🎁 Claim Daily Free Credits',
     plans:'Subscription Plans', packages:'Credit Packages', buy:'Buy now', month:'/ month',
@@ -127,6 +127,8 @@ function initialView() {
   return ['home','tools','referral','wallet','profile'].includes(v) ? v : 'home';
 }
 const t = k => (I18N[state.user?.language || 'my'] || I18N.my)[k] || k;
+const isAdminUser = () => Boolean(state.user?.isAdmin || state.user?.unlimited);
+const costLabel = cost => isAdminUser() ? t('adminFree') : `🪙 ${cost}`;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtDate = s => {
   if (!s) return '';
@@ -235,7 +237,7 @@ function toolCard(tool, i) {
   return `<button class="tool" data-tool="${tool.id}" style="--c1:${c1};--c2:${c2};--glow:${glow};animation-delay:${i*0.045}s">
     <div class="ti">${esc(tool.icon)}</div><h3>${esc(tool.name[lang] || tool.name.en)}</h3>
     <p>${esc(tool.desc[lang] || tool.desc.en)}</p>
-    <div class="meta"><span class="cost">🪙 ${tool.cost}</span>${tool.premium ? `<span class="premium-tag">${t('premium')}</span>` : ''}<span class="arrow">›</span></div>
+    <div class="meta"><span class="cost">${costLabel(tool.cost)}</span>${tool.premium && !isAdminUser() ? `<span class="premium-tag">${t('premium')}</span>` : ''}<span class="arrow">›</span></div>
   </button>`;
 }
 function bindTools(root) {
@@ -394,7 +396,7 @@ const videoCardHtml = () => `
     <span class="vc-icon">🎬</span>
     <span class="vc-text"><b>${t('videoTitle')} <span class="premium-tag">${t('premium')}</span></b>
     <small>${t('videoSub')}</small></span>
-    <span class="cost">🪙 ${videoMinCost()}+ ${t('videoFrom')}</span><span class="arrow">›</span>
+    <span class="cost">${isAdminUser() ? t('adminFree') : `🪙 ${videoMinCost()}+ ${t('videoFrom')}`}</span><span class="arrow">›</span>
   </button>`;
 function bindVideoButtons(root) {
   root.querySelectorAll('[data-open-video]').forEach(b => b.onclick = () => { haptic(); openVideoTool(); });
@@ -405,7 +407,7 @@ function openVideoTool() {
   const resolutions = videoResolutions();
   let ratio = '9:16', duration = 5, busy = false, cancelled = false;
   let resolution = resolutions.includes('768P') ? '768P' : resolutions[resolutions.length - 1];
-  const cost = () => (state.config?.videoCreditsPerSec?.[resolution] || VIDEO_CREDITS_PER_SEC[resolution]) * duration;
+  const cost = () => isAdminUser() ? 0 : (state.config?.videoCreditsPerSec?.[resolution] || VIDEO_CREDITS_PER_SEC[resolution]) * duration;
   const sheet = openSheet(`
     <h2>${t('videoTitle')} <span class="premium-tag">${t('premium')}</span></h2>
     <p class="sub" style="margin-bottom:2px">${t('videoSub')}</p>
@@ -425,15 +427,15 @@ function openVideoTool() {
       ${resolutions.map(r => `<button data-v="${esc(r)}" class="${r===resolution?'on':''}">${esc(r)}</button>`).join('')}
     </div>
     <div class="kv" style="margin-top:14px"><span>${t('balance')}</span><b>🪙 <span id="video-balance">${state.user.balance}</span></b></div>
-    <div class="kv"><span>${t('videoCost')}</span><b style="color:#fde68a">🪙 <span id="video-cost">${cost()}</span></b></div>
-    <button class="btn" id="video-gen" style="margin-top:16px" ${configured ? '' : 'disabled'}>${configured ? `${t('videoGenerate')} · 🪙 ${cost()}` : t('videoSetup')}</button>
+    <div class="kv"><span>${t('videoCost')}</span><b style="color:#fde68a"><span id="video-cost">${costLabel(cost())}</span></b></div>
+    <button class="btn" id="video-gen" style="margin-top:16px" ${configured ? '' : 'disabled'}>${configured ? `${t('videoGenerate')} · ${costLabel(cost())}` : t('videoSetup')}</button>
     <div id="video-out" style="margin-top:16px"></div>
     <div class="section-head"><h2>${t('recentVideos')}</h2></div>
     <div class="card" id="video-recent"><div class="empty">${t('loading')}</div></div>`);
   sheetCleanup = () => { cancelled = true; };
   const paintCost = () => {
-    sheet.querySelector('#video-cost').textContent = cost();
-    if (configured && !busy) sheet.querySelector('#video-gen').innerHTML = `${t('videoGenerate')} · 🪙 ${cost()}`;
+    sheet.querySelector('#video-cost').textContent = costLabel(cost());
+    if (configured && !busy) sheet.querySelector('#video-gen').innerHTML = `${t('videoGenerate')} · ${costLabel(cost())}`;
   };
   const segBind = (id, apply) => sheet.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => {
     if (busy) return;
@@ -519,7 +521,7 @@ function openVideoTool() {
     if (busy || !configured) return;
     const prompt = sheet.querySelector('#video-prompt').value.trim();
     if (!prompt) { toast(t('videoPrompt') + ' ✍️', 'err'); return; }
-    if (state.user.balance < cost()) { toast(`🪙 ${t('videoCost')}: ${cost()} · ${t('balance')}: ${state.user.balance}`, 'err'); return; }
+    if (!isAdminUser() && state.user.balance < cost()) { toast(`🪙 ${t('videoCost')}: ${cost()} · ${t('balance')}: ${state.user.balance}`, 'err'); return; }
     busy = true; haptic('medium');
     const btn = sheet.querySelector('#video-gen');
     btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${t('videoGenerating')}`;
@@ -565,7 +567,7 @@ function openTool(toolId) {
   let genLang = lang0, save = true, lastOutput = '', busy = false;
   const sheet = openSheet(`
     <h2>${esc(tool.icon)} ${esc(tool.name[lang0] || tool.name.en)}</h2>
-    <p class="sub" style="margin-bottom:2px">${esc(tool.desc[lang0] || tool.desc.en)} · 🪙 ${tool.cost} ${t('perUse')}${tool.premium ? ' · ' + t('premium') : ''}</p>
+    <p class="sub" style="margin-bottom:2px">${esc(tool.desc[lang0] || tool.desc.en)} · ${isAdminUser() ? t('adminFree') : `🪙 ${tool.cost} ${t('perUse')}`}${tool.premium && !isAdminUser() ? ' · ' + t('premium') : ''}</p>
     <label class="fl">${t('inputLabel')}</label>
     <textarea class="ta" id="tool-input" maxlength="4000" placeholder="${esc(t('inputPh'))}"></textarea>
     <label class="fl">${t('langLabel')}</label>
@@ -574,7 +576,7 @@ function openTool(toolId) {
       <button data-l="en" class="${genLang==='en'?'on':''}">🇬🇧 English</button>
     </div>
     <div class="switch-row"><span>${t('saveHist')}</span><button class="toggle on" id="tool-save" aria-label="save"></button></div>
-    <button class="btn" id="tool-gen">${t('generate')} · 🪙 ${tool.cost}</button>
+    <button class="btn" id="tool-gen">${t('generate')} · ${costLabel(tool.cost)}</button>
     <div id="tool-out" style="margin-top:16px"></div>`);
   sheet.querySelectorAll('#tool-lang button').forEach(b => b.onclick = () => {
     genLang = b.dataset.l; haptic();
@@ -600,7 +602,7 @@ function openTool(toolId) {
         <div class="result">${esc(lastOutput)}</div>
         <div class="btn-row" style="margin-top:12px">
           <button class="btn" id="out-copy">${t('copy')}</button>
-          <button class="btn ghost" id="out-regen">${t('regen')} · 🪙 ${tool.cost}</button>
+          <button class="btn ghost" id="out-regen">${t('regen')} · ${costLabel(tool.cost)}</button>
         </div>`;
       sheet.querySelector('#out-copy').onclick = () => copyText(lastOutput);
       sheet.querySelector('#out-regen').onclick = generate;
@@ -609,7 +611,7 @@ function openTool(toolId) {
       sheet.querySelector('#tool-out').innerHTML = `<div class="notice" style="margin:0">⚠️ ${esc(e.message)}</div>`;
       toast(e.message, 'err');
     } finally {
-      busy = false; btn.disabled = false; btn.innerHTML = `${t('generate')} · 🪙 ${tool.cost}`;
+      busy = false; btn.disabled = false; btn.innerHTML = `${t('generate')} · ${costLabel(tool.cost)}`;
     }
   }
   sheet.querySelector('#tool-gen').onclick = generate;
