@@ -52,7 +52,20 @@ const I18N = {
     videoSetup:'🚧 AI Video မကြာမီ လာမယ်', videoSetupSub:'Video provider setup မပြီးသေးပါ။ အခုချိန်မှာ Credits လုံးဝ မဖြတ်ပါ။',
     recentVideos:'🕘 မကြာသေးခင် Video များ', noVideos:'Video မထုတ်ရသေးပါ။ ပထမဆုံး video လေး စမ်းထုတ်ကြည့်ပါ။',
     download:'⬇️ Download', openVideo:'▶️ ဖွင့်ကြည့်မယ်', videoTimeout:'ကြာနေလို့ စောင့်တာ ရပ်လိုက်ပါတယ်။ Video က Recent ထဲမှာ ဆက်ရှိနေပြီး နောက်မှ ပြန်ကြည့်နိုင်ပါတယ်။',
-    videoFrom:'credits က စတင်' },
+    videoFrom:'credits က စတင်',
+    audioTitle:'🎙️ AI Audio Enhancer', audioSub:'အသံဖိုင်ရဲ့ နောက်ခံဆူညံသံ လျှော့ပြီး အသံကို ကြည်လင်အောင် လုပ်ပေးမယ် — Voice note, TikTok အသံ အတွက် အကောင်းဆုံး',
+    audioUpload:'🎵 Audio ဖိုင် ရွေးရန် (MP3 / WAV / M4A / OGG / WebM, အများဆုံး 25MB, ၅ မိနစ်)',
+    audioRecord:'🎙️ Mic နဲ့ အသံသွင်းမယ်', audioStop:'⏹️ ရပ်မယ်', audioRecording:'🔴 အသံသွင်းနေပါတယ်',
+    audioPreset:'Noise လျှော့ချမှု အဆင့်', audioLight:'Light', audioBalanced:'Balanced', audioStrong:'Strong',
+    audioEnhance:'🎙️ အသံ ကြည်လင်အောင် လုပ်မယ်', audioEnhancing:'အသံ ပြင်နေပါတယ်…',
+    audioBefore:'မူရင်း အသံ', audioAfter:'ပြင်ပြီးသား အသံ', audioDownload:'⬇️ Enhanced WAV Download',
+    audioSuccess:'✅ အသံ ပြင်ပြီးပါပြီ! မူရင်းနဲ့ နှိုင်းယှဉ် နားထောင်ကြည့်ပါ။',
+    audioNote:'မှတ်ချက် — အသံဖိုင်ကို သင့်ဖုန်း browser ထဲမှာပဲ process လုပ်တာပါ၊ server ပေါ် မတင်ပါဘူး။ Browser DSP (noise gate + EQ + compressor) သုံးထားလို့ ဆူညံသံ အရမ်းများရင် အကန့်အသတ် ရှိနိုင်ပါတယ်။',
+    audioTooLarge:'ဖိုင်က 25MB ထက် ကြီးနေပါတယ်။', audioTooLong:'အသံဖိုင်က ၅ မိနစ်ထက် ရှည်နေပါတယ်။ Credits မဖြတ်ပါ။',
+    audioBadFile:'MP3 / WAV / M4A / OGG / WebM audio ဖိုင်ပဲ ရွေးပေးပါ။',
+    audioDecodeFail:'ဒီဖိုင်ကို ဖွင့်မရပါ။ တခြား audio ဖိုင် စမ်းကြည့်ပါ။ Credits မဖြတ်ပါ။',
+    audioFailedRefund:'❌ အသံ ပြင်မရပါ။ Credits ပြန်အမ်းပြီးပါပြီ။',
+    audioMicDenied:'Mic သုံးခွင့် မရပါ။ Telegram / browser settings မှာ microphone permission ဖွင့်ပြီး ထပ်စမ်းပါ၊ ဒါမှမဟုတ် audio ဖိုင် upload လုပ်ပါ။' },
   en: { home:'Home', tools:'AI Tools', referral:'Referral', wallet:'Wallet', profile:'Profile',
     hello:'Welcome back 👋', credits:'AI Credits', todayGen:'Generated today', todayUsed:'Credits used today',
     featured:'⭐ Featured AI Tools', seeAll:'See all', recent:'🕘 Recent Activity',
@@ -99,7 +112,20 @@ const I18N = {
     videoSetup:'🚧 AI Video coming soon', videoSetupSub:'Video provider setup is not finished yet. No credits will be charged right now.',
     recentVideos:'🕘 Recent Videos', noVideos:'No videos yet. Create your first one.',
     download:'⬇️ Download', openVideo:'▶️ Open video', videoTimeout:'Stopped waiting because it is taking long. Your video stays in Recent Videos to check later.',
-    videoFrom:'credits from' },
+    videoFrom:'credits from',
+    audioTitle:'🎙️ AI Audio Enhancer', audioSub:'Reduce background noise and make voices clearer — great for voice notes and TikTok audio',
+    audioUpload:'🎵 Choose audio file (MP3 / WAV / M4A / OGG / WebM, max 25MB, 5 min)',
+    audioRecord:'🎙️ Record with mic', audioStop:'⏹️ Stop', audioRecording:'🔴 Recording',
+    audioPreset:'Noise reduction strength', audioLight:'Light', audioBalanced:'Balanced', audioStrong:'Strong',
+    audioEnhance:'🎙️ Enhance Audio', audioEnhancing:'Enhancing audio…',
+    audioBefore:'Original', audioAfter:'Enhanced', audioDownload:'⬇️ Download Enhanced WAV',
+    audioSuccess:'✅ Audio enhanced! Compare before and after below.',
+    audioNote:'Note — your audio is processed inside your phone browser only and never uploaded to the server. It uses browser DSP (noise gate + EQ + compressor), so very noisy recordings have limits.',
+    audioTooLarge:'File is larger than 25MB.', audioTooLong:'Audio is longer than 5 minutes. No credits were charged.',
+    audioBadFile:'Please choose an MP3 / WAV / M4A / OGG / WebM audio file.',
+    audioDecodeFail:'Could not decode this file. Try another audio file. No credits were charged.',
+    audioFailedRefund:'❌ Audio enhancement failed. Your credits were refunded.',
+    audioMicDenied:'Microphone access was denied. Enable microphone permission in Telegram / browser settings and try again, or upload an audio file.' },
 };
 const TOOL_COLORS = [
   ['#3b82f6','#1d4ed8','rgba(59,130,246,.45)'],['#ec4899','#9333ea','rgba(236,72,153,.42)'],
@@ -269,6 +295,7 @@ async function viewHome(v) {
     </div>
     ${feedbackCardHtml()}
     ${videoCardHtml()}
+    ${audioCardHtml()}
     <div class="section-head"><h2>${t('featured')}</h2><button id="see-all">${t('seeAll')} ›</button></div>
     <div class="tools-grid">${tools.slice(0,4).map(toolCard).join('')}</div>
     <div class="section-head"><h2>${t('recent')}</h2></div>
@@ -283,6 +310,7 @@ async function viewHome(v) {
   bindTools(v);
   bindFeedbackButtons(v);
   bindVideoButtons(v);
+  bindAudioButtons(v);
   $('#see-all').onclick = () => go('tools');
   $('#q-tools').onclick = () => go('tools');
   $('#q-invite').onclick = () => go('referral');
@@ -552,14 +580,277 @@ function openVideoTool() {
   };
   loadRecent();
 }
+// ---------- AI Audio Enhancer (browser Web Audio DSP, no upload) ----------
+// Honest scope: this is client-side DSP (noise gate + EQ + compressor +
+// normalization), NOT a neural model like RNNoise/VoiceFixer. The audio
+// file never leaves the phone; the server only charges/refunds credits.
+const AUDIO_COST_FALLBACK = 5;
+const AUDIO_MAX_BYTES = 25 * 1024 * 1024;
+const AUDIO_MAX_SECONDS = 300;
+const audioCost = () => isAdminUser() ? 0 : (Number(state.config?.audioEnhanceCost) || AUDIO_COST_FALLBACK);
+const audioCardHtml = () => `
+  <button class="video-card audio-card" data-open-audio>
+    <span class="vc-icon">🎙️</span>
+    <span class="vc-text"><b>${t('audioTitle')}</b>
+    <small>${t('audioSub')}</small></span>
+    <span class="cost">${isAdminUser() ? t('adminFree') : `🪙 ${audioCost()} ${t('perUse')}`}</span><span class="arrow">›</span>
+  </button>`;
+function bindAudioButtons(root) {
+  root.querySelectorAll('[data-open-audio]').forEach(b => b.onclick = () => { haptic(); openAudioTool(); });
+}
+const AUDIO_PRESETS = {
+  light:    { hp: 70,  mud: 0,    presence: 2.5, deess: -1.5, compThr: -18, compRatio: 2.5, makeup: 1.15, gateThrDb: -42, gateFloor: 0.45 },
+  balanced: { hp: 85,  mud: -1.5, presence: 4,   deess: -2.5, compThr: -20, compRatio: 3.5, makeup: 1.35, gateThrDb: -38, gateFloor: 0.25 },
+  strong:   { hp: 100, mud: -3,   presence: 5.5, deess: -3.5, compThr: -24, compRatio: 5,   makeup: 1.6,  gateThrDb: -34, gateFloor: 0.08 },
+};
+// Noise-gate gain curve from the input RMS envelope: quiet sections
+// (background noise between words) are pulled down toward gateFloor,
+// speech passes through. Smoothed so it does not chop word endings.
+function audioGateCurve(buffer, preset) {
+  const hop = 1024;
+  const frames = Math.max(1, Math.ceil(buffer.length / hop));
+  const curve = new Float32Array(frames);
+  const chans = [];
+  for (let c = 0; c < buffer.numberOfChannels; c++) chans.push(buffer.getChannelData(c));
+  let env = 0;
+  for (let f = 0; f < frames; f++) {
+    let sum = 0, n = 0;
+    const start = f * hop, end = Math.min(buffer.length, start + hop);
+    for (const data of chans) for (let i = start; i < end; i += 2) { sum += data[i] * data[i]; n++; }
+    const rms = n ? Math.sqrt(sum / n) : 0;
+    env = rms > env ? env + (rms - env) * 0.65 : env + (rms - env) * 0.12; // fast attack, slow release
+    const db = 20 * Math.log10(env + 1e-9);
+    const x = Math.min(1, Math.max(0, (db - (preset.gateThrDb - 7)) / 14));
+    const smooth = x * x * (3 - 2 * x);
+    curve[f] = preset.gateFloor + (1 - preset.gateFloor) * smooth;
+  }
+  return { curve, hopSeconds: hop / buffer.sampleRate };
+}
+async function enhanceAudioBuffer(buffer, presetName) {
+  const preset = AUDIO_PRESETS[presetName] || AUDIO_PRESETS.balanced;
+  const channels = Math.min(2, buffer.numberOfChannels);
+  const sampleRate = Math.min(44100, buffer.sampleRate);
+  const ctx = new OfflineAudioContext(channels, Math.ceil(buffer.duration * sampleRate), sampleRate);
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  const gate = ctx.createGain();
+  const { curve, hopSeconds } = audioGateCurve(buffer, preset);
+  gate.gain.setValueCurveAtTime(curve, 0, Math.max(hopSeconds, curve.length * hopSeconds));
+  const hp = ctx.createBiquadFilter();
+  hp.type = 'highpass'; hp.frequency.value = preset.hp; hp.Q.value = 0.7;
+  const mud = ctx.createBiquadFilter();
+  mud.type = 'peaking'; mud.frequency.value = 250; mud.Q.value = 0.9; mud.gain.value = preset.mud;
+  const presence = ctx.createBiquadFilter();
+  presence.type = 'peaking'; presence.frequency.value = 3500; presence.Q.value = 0.8; presence.gain.value = preset.presence;
+  const deess = ctx.createBiquadFilter();
+  deess.type = 'peaking'; deess.frequency.value = 7000; deess.Q.value = 1.4; deess.gain.value = preset.deess;
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = preset.compThr; comp.ratio.value = preset.compRatio;
+  comp.attack.value = 0.01; comp.release.value = 0.25; comp.knee.value = 18;
+  const makeup = ctx.createGain();
+  makeup.gain.value = preset.makeup;
+  source.connect(gate); gate.connect(hp); hp.connect(mud); mud.connect(presence);
+  presence.connect(deess); deess.connect(comp); comp.connect(makeup); makeup.connect(ctx.destination);
+  source.start();
+  const rendered = await ctx.startRendering();
+  // Peak normalization to -1 dBFS (applied during WAV encode).
+  let peak = 0;
+  for (let c = 0; c < rendered.numberOfChannels; c++) {
+    const data = rendered.getChannelData(c);
+    for (let i = 0; i < data.length; i++) { const a = Math.abs(data[i]); if (a > peak) peak = a; }
+  }
+  const normGain = peak > 0 ? Math.min(4, 0.89 / peak) : 1;
+  return encodeWav(rendered, normGain);
+}
+function encodeWav(buffer, gain = 1) {
+  const channels = buffer.numberOfChannels, sampleRate = buffer.sampleRate, length = buffer.length;
+  const bytes = 44 + length * channels * 2;
+  const ab = new ArrayBuffer(bytes);
+  const view = new DataView(ab);
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, 'RIFF'); view.setUint32(4, bytes - 8, true); writeStr(8, 'WAVE');
+  writeStr(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true); view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * channels * 2, true); view.setUint16(32, channels * 2, true);
+  view.setUint16(34, 16, true); writeStr(36, 'data'); view.setUint32(40, length * channels * 2, true);
+  const chans = [];
+  for (let c = 0; c < channels; c++) chans.push(buffer.getChannelData(c));
+  let off = 44;
+  for (let i = 0; i < length; i++) {
+    for (let c = 0; c < channels; c++) {
+      const s = Math.max(-1, Math.min(1, chans[c][i] * gain));
+      view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      off += 2;
+    }
+  }
+  return new Blob([ab], { type: 'audio/wav' });
+}
+function openAudioTool() {
+  let preset = 'balanced', busy = false, cancelled = false;
+  let fileBlob = null, fileName = '', originalUrl = '', enhancedUrl = '';
+  let recorder = null, recordStream = null, recordTimer = null, recordStarted = 0;
+  const sheet = openSheet(`
+    <h2>${t('audioTitle')}</h2>
+    <p class="sub" style="margin-bottom:2px">${t('audioSub')}</p>
+    <label class="fl">${t('audioUpload')}</label>
+    <label class="upload" id="audio-upload-label">🎵 <span id="audio-file-name">${t('audioUpload')}</span>
+      <input type="file" id="audio-file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.webm" hidden>
+    </label>
+    <button class="btn ghost" id="audio-record" style="margin-top:12px">${t('audioRecord')}</button>
+    <div id="audio-before" style="margin-top:14px"></div>
+    <label class="fl">${t('audioPreset')}</label>
+    <div class="seg" id="audio-preset">
+      ${['light','balanced','strong'].map(p => `<button data-v="${p}" class="${p===preset?'on':''}">${t('audio' + p[0].toUpperCase() + p.slice(1))}</button>`).join('')}
+    </div>
+    <div class="kv" style="margin-top:14px"><span>${t('balance')}</span><b>🪙 <span id="audio-balance">${state.user.balance}</span></b></div>
+    <div class="kv"><span>${t('videoCost')}</span><b style="color:#fde68a">${costLabel(audioCost())}</b></div>
+    <button class="btn" id="audio-enhance" style="margin-top:16px" disabled>${t('audioEnhance')} · ${costLabel(audioCost())}</button>
+    <div id="audio-out" style="margin-top:16px"></div>
+    <div class="notice" style="margin-top:14px;background:rgba(99,102,241,.1);border-color:rgba(148,163,255,.4);color:#dbe2ff">${t('audioNote')}</div>`);
+  const setBalance = balance => {
+    if (typeof balance === 'number') { state.user.balance = balance; renderChrome(); }
+    const el = sheet.querySelector('#audio-balance');
+    if (el) el.textContent = state.user.balance;
+  };
+  const stopRecordingTracks = () => {
+    if (recordTimer) { clearInterval(recordTimer); recordTimer = null; }
+    if (recordStream) { recordStream.getTracks().forEach(tr => tr.stop()); recordStream = null; }
+  };
+  sheetCleanup = () => {
+    cancelled = true;
+    if (recorder && recorder.state !== 'inactive') { try { recorder.stop(); } catch {} }
+    stopRecordingTracks();
+    if (originalUrl) URL.revokeObjectURL(originalUrl);
+    if (enhancedUrl) URL.revokeObjectURL(enhancedUrl);
+  };
+  const setFile = (blob, name) => {
+    fileBlob = blob; fileName = name || 'audio';
+    if (originalUrl) URL.revokeObjectURL(originalUrl);
+    if (enhancedUrl) { URL.revokeObjectURL(enhancedUrl); enhancedUrl = ''; }
+    originalUrl = URL.createObjectURL(blob);
+    sheet.querySelector('#audio-file-name').textContent = fileName;
+    sheet.querySelector('#audio-before').innerHTML =
+      `<label class="fl" style="margin-top:0">${t('audioBefore')}</label>
+       <audio class="audio-player" controls preload="metadata" src="${originalUrl}"></audio>`;
+    sheet.querySelector('#audio-out').innerHTML = '';
+    sheet.querySelector('#audio-enhance').disabled = busy;
+  };
+  sheet.querySelector('#audio-file').onchange = e => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const okType = /^audio\//.test(file.type || '') || /\.(mp3|wav|m4a|ogg|webm)$/i.test(file.name || '');
+    if (!okType) { toast(t('audioBadFile'), 'err'); e.target.value = ''; return; }
+    if (file.size > AUDIO_MAX_BYTES) { toast(t('audioTooLarge'), 'err'); e.target.value = ''; return; }
+    haptic();
+    setFile(file, file.name);
+  };
+  sheet.querySelectorAll('#audio-preset button').forEach(b => b.onclick = () => {
+    if (busy) return;
+    preset = b.dataset.v; haptic();
+    sheet.querySelectorAll('#audio-preset button').forEach(x => x.classList.toggle('on', x === b));
+  });
+  sheet.querySelector('#audio-record').onclick = async () => {
+    const btn = sheet.querySelector('#audio-record');
+    if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
+    if (busy) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      toast(t('audioMicDenied'), 'err'); return;
+    }
+    try {
+      recordStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch { toast(t('audioMicDenied'), 'err'); return; }
+    const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
+      .find(m => { try { return MediaRecorder.isTypeSupported(m); } catch { return false; } }) || '';
+    const chunks = [];
+    recorder = new MediaRecorder(recordStream, mime ? { mimeType: mime } : undefined);
+    recorder.ondataavailable = e => { if (e.data?.size) chunks.push(e.data); };
+    recorder.onstop = () => {
+      stopRecordingTracks();
+      btn.innerHTML = t('audioRecord');
+      if (cancelled || !chunks.length) return;
+      const type = recorder.mimeType || mime || 'audio/webm';
+      const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
+      setFile(new Blob(chunks, { type }), `recording.${ext}`);
+      hapticOk();
+    };
+    recordStarted = Date.now();
+    recorder.start();
+    haptic('medium');
+    const paint = () => {
+      const sec = Math.floor((Date.now() - recordStarted) / 1000);
+      btn.innerHTML = `${t('audioRecording')} ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')} · ${t('audioStop')}`;
+      if (sec >= AUDIO_MAX_SECONDS && recorder?.state === 'recording') recorder.stop();
+    };
+    paint();
+    recordTimer = setInterval(paint, 500);
+  };
+  sheet.querySelector('#audio-enhance').onclick = async () => {
+    if (busy || !fileBlob) return;
+    if (!isAdminUser() && state.user.balance < audioCost()) {
+      toast(`🪙 ${t('videoCost')}: ${audioCost()} · ${t('balance')}: ${state.user.balance}`, 'err'); return;
+    }
+    busy = true; haptic('medium');
+    const btn = sheet.querySelector('#audio-enhance');
+    const out = sheet.querySelector('#audio-out');
+    btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${t('audioEnhancing')}`;
+    out.innerHTML = '';
+    let idem = null, charged = false;
+    try {
+      // Decode first: a bad/too-long file must never be charged.
+      const raw = await fileBlob.arrayBuffer();
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx || typeof OfflineAudioContext === 'undefined') throw new Error(t('audioDecodeFail'));
+      const decodeCtx = new AudioCtx();
+      let buffer;
+      try { buffer = await decodeCtx.decodeAudioData(raw.slice(0)); }
+      catch { throw new Error(t('audioDecodeFail')); }
+      finally { decodeCtx.close().catch(() => {}); }
+      if (buffer.duration > AUDIO_MAX_SECONDS) throw new Error(t('audioTooLong'));
+      idem = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
+      const charge = await api('/api/audio/enhance', { method: 'POST', body: {
+        idempotencyKey: idem, preset, durationSec: Math.round(buffer.duration), fileSize: fileBlob.size } });
+      charged = true;
+      setBalance(charge.balance);
+      const wav = await enhanceAudioBuffer(buffer, preset);
+      if (enhancedUrl) URL.revokeObjectURL(enhancedUrl);
+      enhancedUrl = URL.createObjectURL(wav);
+      const baseName = (fileName.replace(/\.[^.]+$/, '') || 'audio').replace(/[^\w\- ]+/g, '').trim() || 'audio';
+      out.innerHTML = `<div class="notice" style="background:rgba(52,211,153,.1);border-color:rgba(52,211,153,.45);color:#a7f3d0">${t('audioSuccess')}</div>
+        <label class="fl" style="margin-top:0">${t('audioAfter')}</label>
+        <audio class="audio-player" controls preload="metadata" src="${enhancedUrl}"></audio>
+        <a class="btn" style="text-decoration:none;margin-top:12px" href="${enhancedUrl}" download="${esc(baseName)}-enhanced.wav">${t('audioDownload')}</a>`;
+      out.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      hapticOk();
+    } catch (e) {
+      if (charged && idem) {
+        // Processing failed after charging: refund once via the same key.
+        try {
+          const refund = await api('/api/audio/refund', { method: 'POST', body: { idempotencyKey: idem } });
+          setBalance(refund.balance);
+          out.innerHTML = `<div class="notice" style="margin:0">⚠️ ${t('audioFailedRefund')}</div>`;
+        } catch {
+          out.innerHTML = `<div class="notice" style="margin:0">⚠️ ${esc(e.message)}</div>`;
+        }
+      } else {
+        out.innerHTML = `<div class="notice" style="margin:0">⚠️ ${esc(e.message)}</div>`;
+      }
+      toast(e.message, 'err');
+    } finally {
+      busy = false;
+      if (!cancelled) { btn.disabled = !fileBlob; btn.innerHTML = `${t('audioEnhance')} · ${costLabel(audioCost())}`; }
+    }
+  };
+}
 async function viewTools(v) {
   const tools = await loadTools();
   v.innerHTML = `<h1 class="page">${t('toolsTitle')}</h1><p class="sub">${t('toolsSub')}</p>
     ${state.config && !state.config.aiConfigured ? `<div class="notice">⚙️ ${t('setupNeeded')}: AI_API_KEY</div>` : ''}
     ${videoCardHtml()}
+    ${audioCardHtml()}
     <div class="tools-grid" style="margin-top:14px">${tools.map(toolCard).join('')}</div>`;
   bindTools(v);
   bindVideoButtons(v);
+  bindAudioButtons(v);
 }
 function openTool(toolId) {
   const tool = state.tools.find(x => x.id === toolId); if (!tool) return;

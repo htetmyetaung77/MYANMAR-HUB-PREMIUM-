@@ -350,3 +350,11 @@ textarea.ta:focus,input.in:focus,select.in:focus{border-color:#818cf8;box-shadow
 .video-job{width:100%;text-align:left}
 .video-job:active{background:var(--card2)}
 @media (max-width:380px){.video-card .cost{display:none}}
+
+/* AI Audio Enhancer (browser DSP) */
+.audio-card{background:linear-gradient(140deg,rgba(16,185,129,.26),rgba(6,182,212,.22) 55%,rgba(59,130,246,.18));
+  border-color:rgba(52,211,153,.5);box-shadow:0 16px 38px rgba(5,150,105,.3)}
+.audio-card .vc-icon{background:linear-gradient(140deg,#10b981,#0891b2);
+  box-shadow:0 12px 26px rgba(16,185,129,.45),0 0 0 1px rgba(255,255,255,.22) inset}
+.audio-player{width:100%;height:48px;border-radius:15px}
+@media (max-width:380px){.audio-card .cost{display:none}}

@@ -44,6 +44,11 @@ const ENV = {
 };
 const CREATOR = 'Creator by HTET MYET AUNG';
 const APP_VERSION = '1.0.0';
+// AI Audio Enhancer runs entirely in the browser (Web Audio DSP); the
+// server only charges/refunds credits, it never receives the audio file.
+const AUDIO_ENHANCE_COST = 5;
+const AUDIO_MAX_SECONDS = 300;
+const AUDIO_MAX_BYTES = 25 * 1024 * 1024;
 const FEEDBACK_CATEGORIES = {
   general: 'အထွေထွေ (General)',
   bug: 'အမှား Bug',
@@ -897,6 +902,7 @@ async function api(req, res, url) {
         videoConfigured: videoConfigured(), videoProvider: videoProvider(),
         videoResolutions: videoResolutions(), videoCreditsPerSec: videoCreditsPerSec(),
         videoDailyLimit: ENV.videoDailyLimit,
+        audioEnhanceCost: AUDIO_ENHANCE_COST,
         databaseConfigured: Boolean(ENV.databaseUrl),
         paymentMethods: PAYMENT_METHODS, creator: CREATOR, appVersion: APP_VERSION,
         dailyFreeCredits: await numSetting('daily_free_credits', 5),
@@ -988,6 +994,72 @@ async function api(req, res, url) {
       const user = await requireUser(req, res); if (!user) return;
       const rows = await query('SELECT id,tool_id,language,input,output,credits_used,created_at FROM ai_generations WHERE user_id=$1 AND saved=1 ORDER BY id DESC LIMIT 50', [user.id]);
       return send(res, 200, { history: rows });
+    }
+    // AI Audio Enhancer: browser-side DSP, server-authoritative credit
+    // charge. Client charges only after the file decoded successfully;
+    // if processing then fails it calls /api/audio/refund with the same
+    // idempotency key (refund once, within 10 minutes, max 3/day).
+    if (p === '/api/audio/enhance' && method === 'POST') {
+      const user = await requireUser(req, res); if (!user) return;
+      if (!rateLimit('audio:' + user.id, 20, 60000)) return fail(res, 429, 'Too many audio requests. Wait a minute.');
+      const body = await readBody(req);
+      const idem = String(body.idempotencyKey || '').slice(0, 100);
+      if (idem.length < 8) return fail(res, 400, 'idempotencyKey is required.');
+      const preset = ['light', 'balanced', 'strong'].includes(body.preset) ? body.preset : 'balanced';
+      const durationSec = Number(body.durationSec);
+      if (body.durationSec !== undefined && (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > AUDIO_MAX_SECONDS)) {
+        return fail(res, 400, `Audio must be at most ${AUDIO_MAX_SECONDS / 60} minutes.`);
+      }
+      const fileSize = Number(body.fileSize);
+      if (body.fileSize !== undefined && (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > AUDIO_MAX_BYTES)) {
+        return fail(res, 400, 'Audio file must be at most 25MB.');
+      }
+      const admin = isAdmin(user);
+      const cost = admin ? 0 : AUDIO_ENHANCE_COST; // admin/owner: unlimited free use
+      try {
+        const result = await tx(async client => {
+          const adj = await adjustCredits(client, user.id, -cost, 'audio_enhance',
+            `AI Audio Enhancer (${preset})`, `audio:${user.id}:${idem}`);
+          if (!adj.duplicate) await log(user.id, 'audio_enhance', { preset, cost, admin }, client);
+          return { balance: adj.duplicate ? await getBalance(user.id, client) : adj.balance, duplicate: adj.duplicate };
+        });
+        return send(res, 200, { balance: result.balance, creditsUsed: cost, duplicate: result.duplicate, unlimited: admin });
+      } catch (e) {
+        if (e.code === 'INSUFFICIENT_CREDITS') {
+          return fail(res, 402, 'Not enough credits for AI Audio Enhancer. Claim daily credits or top up in Wallet.', 'INSUFFICIENT_CREDITS');
+        }
+        throw e;
+      }
+    }
+    if (p === '/api/audio/refund' && method === 'POST') {
+      const user = await requireUser(req, res); if (!user) return;
+      if (!rateLimit('audio-refund:' + user.id, 20, 60000)) return fail(res, 429, 'Too many audio requests. Wait a minute.');
+      const body = await readBody(req);
+      const idem = String(body.idempotencyKey || '').slice(0, 100);
+      if (idem.length < 8) return fail(res, 400, 'idempotencyKey is required.');
+      const charge = await one(
+        "SELECT * FROM credit_transactions WHERE idempotency_key=$1 AND user_id=$2 AND type='audio_enhance'",
+        [`audio:${user.id}:${idem}`, user.id]);
+      if (!charge) return fail(res, 404, 'No matching audio charge found.');
+      const amount = Math.abs(charge.amount);
+      const existingRefund = await one('SELECT id FROM credit_transactions WHERE idempotency_key=$1',
+        [`audio-refund:${user.id}:${idem}`]);
+      if (!existingRefund) {
+        if (Date.now() - new Date(charge.created_at).getTime() > 10 * 60000) {
+          return fail(res, 409, 'Refund window expired for this audio charge.');
+        }
+        const refundsToday = await one(
+          "SELECT COUNT(*)::int c FROM credit_transactions WHERE user_id=$1 AND type='audio_refund' AND amount > 0 AND created_at::date = CURRENT_DATE",
+          [user.id]);
+        if (amount > 0 && refundsToday.c >= 3) return fail(res, 429, 'Daily audio refund limit reached.');
+      }
+      const result = await tx(async client => {
+        const adj = await adjustCredits(client, user.id, amount, 'audio_refund',
+          'AI Audio Enhancer refund', `audio-refund:${user.id}:${idem}`);
+        if (!adj.duplicate) await log(user.id, 'audio_refund', { amount }, client);
+        return { balance: adj.duplicate ? await getBalance(user.id, client) : adj.balance, duplicate: adj.duplicate };
+      });
+      return send(res, 200, { balance: result.balance, refunded: amount, duplicate: result.duplicate });
     }
     if (p === '/api/video/generate' && method === 'POST') {
       const user = await requireUser(req, res); if (!user) return;

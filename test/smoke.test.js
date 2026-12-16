@@ -888,6 +888,54 @@ async function main() {
     check('Admin publicUser unlimited flag, real balance not faked',
       meAdmin.data.user.unlimited === true && meAdmin.data.user.isAdmin === true && meAdmin.data.user.balance === 10);
 
+    // AI Audio Enhancer charge/refund (browser DSP; server only charges).
+    // Balances here: tag=360, t1=4, admin=10.
+    const cfgAudio = await call('/api/config');
+    check('Config exposes audioEnhanceCost=5', cfgAudio.data.audioEnhanceCost === 5);
+    const audioCharge = await call('/api/audio/enhance', { method: 'POST', token: tag,
+      body: { idempotencyKey: 'audio-test-1', preset: 'balanced', durationSec: 60, fileSize: 1024 * 1024 } });
+    check('Audio enhance deducts 5 credits (360 -> 355)',
+      audioCharge.status === 200 && audioCharge.data.balance === 355 && audioCharge.data.creditsUsed === 5 && audioCharge.data.duplicate === false,
+      `(status=${audioCharge.status} balance=${audioCharge.data.balance})`);
+    const audioDup = await call('/api/audio/enhance', { method: 'POST', token: tag,
+      body: { idempotencyKey: 'audio-test-1', preset: 'balanced', durationSec: 60, fileSize: 1024 * 1024 } });
+    check('Audio duplicate idempotency: no double charge',
+      audioDup.status === 200 && audioDup.data.balance === 355 && audioDup.data.duplicate === true,
+      `(balance=${audioDup.data.balance})`);
+    const audioRefund = await call('/api/audio/refund', { method: 'POST', token: tag,
+      body: { idempotencyKey: 'audio-test-1' } });
+    check('Audio refund returns 5 credits (355 -> 360)',
+      audioRefund.status === 200 && audioRefund.data.balance === 360 && audioRefund.data.refunded === 5 && audioRefund.data.duplicate === false,
+      `(status=${audioRefund.status} balance=${audioRefund.data.balance})`);
+    const audioRefund2 = await call('/api/audio/refund', { method: 'POST', token: tag,
+      body: { idempotencyKey: 'audio-test-1' } });
+    check('Audio refund only once (repeat is duplicate, balance stays 360)',
+      audioRefund2.status === 200 && audioRefund2.data.balance === 360 && audioRefund2.data.duplicate === true,
+      `(balance=${audioRefund2.data.balance})`);
+    const audioRefundUnknown = await call('/api/audio/refund', { method: 'POST', token: tag,
+      body: { idempotencyKey: 'audio-no-such-charge' } });
+    check('Audio refund without matching charge -> 404', audioRefundUnknown.status === 404);
+    const audioPoor = await call('/api/audio/enhance', { method: 'POST', token: t1,
+      body: { idempotencyKey: 'audio-poor-1', preset: 'strong', durationSec: 30, fileSize: 2048 } });
+    const meAudioPoor = await call('/api/me', { token: t1 });
+    check('Audio insufficient credits -> 402, no deduction (balance stays 4)',
+      audioPoor.status === 402 && audioPoor.data.code === 'INSUFFICIENT_CREDITS' && meAudioPoor.data.user.balance === 4,
+      `(status=${audioPoor.status} balance=${meAudioPoor.data.user.balance})`);
+    const audioAdmin = await call('/api/audio/enhance', { method: 'POST', token: ta,
+      body: { idempotencyKey: 'audio-admin-1', preset: 'light', durationSec: 45, fileSize: 4096 } });
+    check('Admin audio enhance free (creditsUsed 0, balance stays 10)',
+      audioAdmin.status === 200 && audioAdmin.data.creditsUsed === 0 && audioAdmin.data.balance === 10 && audioAdmin.data.unlimited === true,
+      `(status=${audioAdmin.status} balance=${audioAdmin.data.balance})`);
+    const audioTooLong = await call('/api/audio/enhance', { method: 'POST', token: tag,
+      body: { idempotencyKey: 'audio-long-1', preset: 'balanced', durationSec: 301, fileSize: 4096 } });
+    check('Audio over 5 minutes rejected, no deduction', audioTooLong.status === 400);
+    const audioAppJs = await (await fetch(base + '/app.js')).text();
+    check('Audio Enhancer UI markers in app.js (card, OfflineAudioContext DSP, charge/refund endpoints)',
+      audioAppJs.includes('AI Audio Enhancer') && audioAppJs.includes('data-open-audio')
+      && audioAppJs.includes('OfflineAudioContext') && audioAppJs.includes('DynamicsCompressor')
+      && audioAppJs.includes('/api/audio/enhance') && audioAppJs.includes('/api/audio/refund')
+      && audioAppJs.includes('encodeWav'));
+
     const stFb = await call('/api/admin/statistics', { token: ta });
     check('Statistics includes feedback summary',
       stFb.data.feedback?.total === 6 && stFb.data.feedback?.averageRating === 4.2
