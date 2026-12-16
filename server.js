@@ -36,6 +36,10 @@ const ENV = {
   minimaxBase: (process.env.MINIMAX_API_BASE_URL || 'https://api.minimax.io').replace(/\/$/, ''),
   minimaxVideoModel: process.env.MINIMAX_VIDEO_MODEL || 'MiniMax-H3-Lite',
   videoDailyLimit: (() => { const n = Math.trunc(Number(process.env.VIDEO_DAILY_LIMIT)); return Number.isFinite(n) && n >= 0 && process.env.VIDEO_DAILY_LIMIT !== undefined ? n : 5; })(),
+  // Provider create retry (queue-full/transient): first retry delay and
+  // total budget. Defaults: ~25s backoff for up to ~5 minutes.
+  videoCreateRetryMs: (() => { const n = Math.trunc(Number(process.env.VIDEO_CREATE_RETRY_MS)); return Number.isFinite(n) && n > 0 ? n : 25000; })(),
+  videoCreateRetryBudgetMs: (() => { const n = Math.trunc(Number(process.env.VIDEO_CREATE_RETRY_BUDGET_MS)); return Number.isFinite(n) && n > 0 ? n : 5 * 60 * 1000; })(),
   databaseUrl: process.env.DATABASE_URL || '',
   allowDevAuth: process.env.ALLOW_DEV_AUTH === 'true',
   webappUrl: process.env.WEBAPP_URL || '',
@@ -724,11 +728,19 @@ function publicVideoJob(row) {
     error: row.error || null, createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
-function videoProviderError() {
+function videoProviderError(providerStatus = null, detail = '', retryable = false) {
   const e = new Error('AI Video provider is unavailable right now. Your credits were refunded if they were deducted. Please try again later.');
   e.status = 502; e.code = 'VIDEO_PROVIDER_ERROR'; e.expose = true;
+  // Internal classification only (never sent to clients): HTTP status,
+  // sanitized provider detail, and whether create may be retried.
+  e.providerStatus = providerStatus;
+  e.providerDetail = String(detail || '').replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 300);
+  e.retryable = Boolean(retryable);
   return e;
 }
+const isRetryableProviderFailure = (status, detail) =>
+  status === 429 || (typeof status === 'number' && status >= 500)
+  || /queue is full|rate.?limit|too many requests|try again later/i.test(String(detail || ''));
 async function videoProviderFetch(provider, base, key, pathname, options = {}) {
   let r;
   try {
@@ -744,7 +756,7 @@ async function videoProviderFetch(provider, base, key, pathname, options = {}) {
   } catch (e) {
     // Safe diagnostics only: never log the key, prompt, or request body.
     console.error(`[video] ${provider} ${options.method || 'GET'} ${pathname.split('?')[0]} network error: ${e?.name || 'Error'} ${String(e?.cause?.code || e?.message || '').slice(0, 120)}`);
-    throw videoProviderError();
+    throw videoProviderError(null, 'network error', true); // transient: create may retry
   }
   const raw = await r.text().catch(() => '');
   let data = null;
@@ -754,7 +766,7 @@ async function videoProviderFetch(provider, base, key, pathname, options = {}) {
     const detail = data?.error?.message || data?.error?.code || data?.message || data?.code
       || data?.base_resp?.status_msg || (data ? 'unexpected response shape' : 'non-JSON response');
     console.error(`[video] ${provider} ${options.method || 'GET'} ${pathname.split('?')[0]} HTTP ${r.status}: ${String(detail).replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 300)}`);
-    throw videoProviderError();
+    throw videoProviderError(r.status, detail, isRetryableProviderFailure(r.status, detail));
   }
   return data;
 }
@@ -837,6 +849,72 @@ async function refreshVideoJob(job) {
   }
   return job;
 }
+// Provider create + queue-full retry. The Agnes free queue often answers
+// 503 "video queue is full, please retry later" — that is transient, so
+// the job stays queued and create is retried in the background with
+// backoff for up to the budget instead of failing + refunding at once.
+// One retry loop per job (in-process guard); the DB update is guarded on
+// provider_task_id IS NULL + still-active so concurrent loops/polls can
+// never record two provider tasks or resurrect a terminal job. Exhaustion
+// or a non-retryable error fails + refunds exactly once.
+const videoCreateRetries = new Set();
+const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+async function createProviderVideoTask(job) {
+  const providerData = (job.provider || 'minimax') === 'agnes'
+    ? await agnesFetch('/v1/videos', {
+        method: 'POST',
+        body: {
+          model: ENV.agnesVideoModel, prompt: job.prompt, mode: 'text',
+          seconds: String(job.duration), size: job.resolution,
+          aspect_ratio: job.ratio, n: 1,
+        },
+      })
+    : await minimaxFetch('/v2/video_generation', {
+        method: 'POST',
+        body: {
+          model: ENV.minimaxVideoModel,
+          content: [{ type: 'text', text: job.prompt }],
+          resolution: job.resolution, duration: job.duration, ratio: job.ratio, generate_audio: true,
+        },
+      });
+  const providerTaskId = extractProviderTaskId(providerData);
+  if (!providerTaskId) throw videoProviderError(200, 'missing provider task id', false);
+  const providerStatus = normalizeVideoStatus(
+    providerData?.task?.status || providerData?.status || providerData?.data?.task?.status || providerData?.data?.status);
+  const updated = await one(
+    `UPDATE video_generations SET provider_task_id=$1, status=$2, updated_at=now()
+     WHERE id=$3 AND provider_task_id IS NULL AND status IN ('queued','running') RETURNING *`,
+    [providerTaskId, providerStatus === 'succeeded' ? 'running' : providerStatus, job.id]);
+  return updated || one('SELECT * FROM video_generations WHERE id=$1', [job.id]);
+}
+function startVideoCreateRetry(job) {
+  if (!job || job.provider_task_id || !['queued', 'running'].includes(job.status)) return false;
+  if (videoCreateRetries.has(job.id)) return false;
+  videoCreateRetries.add(job.id);
+  (async () => {
+    const deadline = Date.now() + ENV.videoCreateRetryBudgetMs;
+    let delay = ENV.videoCreateRetryMs;
+    try {
+      while (Date.now() < deadline) {
+        await sleepMs(Math.min(delay, Math.max(0, deadline - Date.now())));
+        delay = Math.min(Math.round(delay * 1.5), Math.max(ENV.videoCreateRetryMs, 30000));
+        const current = await one('SELECT * FROM video_generations WHERE id=$1', [job.id]).catch(() => null);
+        if (!current || current.provider_task_id || !['queued', 'running'].includes(current.status)) return;
+        try {
+          const created = await createProviderVideoTask(current);
+          await refreshVideoJob(created); // may already be terminal
+          return;
+        } catch (e) {
+          if (!e.retryable) break; // non-retryable: fail fast below
+          // queue still full / transient: keep waiting until budget ends
+        }
+      }
+      await refundVideoJob(job.id, 'failed');
+    } catch { /* refund/reconcile paths remain the backstop */ }
+    finally { videoCreateRetries.delete(job.id); }
+  })();
+  return true;
+}
 // Stale-job reconciliation. The Agnes free tier allows only 1 generating
 // video globally, so an abandoned job (owner closed the app and never
 // polls again) or a crash mid-create must not block everyone forever.
@@ -844,12 +922,14 @@ async function refreshVideoJob(job) {
 // active jobs oldest-first, bounded, outside any reservation transaction
 // so no lock is held during provider network calls. A job still active
 // after refresh is terminally failed + refunded exactly once when it is
-// truly stuck: no provider_task_id for >10 minutes (the create call
-// times out at 60s, so this only happens on a crash/restart mid-create),
-// or older than 60 minutes regardless of provider state. Younger jobs
-// are never refunded here, and a transient provider query failure only
-// matters once a job is past those bounds.
-const VIDEO_JOB_NO_TASK_TIMEOUT_MS = 10 * 60 * 1000;
+// truly stuck: no provider_task_id past the create-retry budget plus a
+// margin (floor 10 minutes; a job still inside its queue-full retry
+// window, or with a live retry loop, is never killed here), or older
+// than 60 minutes regardless of provider state. Younger jobs are never
+// refunded here, and a transient provider query failure only matters
+// once a job is past those bounds. A young no-task job with no live
+// retry loop (e.g. server restarted mid-retry) gets its loop restarted.
+const VIDEO_JOB_NO_TASK_TIMEOUT_MS = Math.max(10 * 60 * 1000, ENV.videoCreateRetryBudgetMs + 2 * 60 * 1000);
 const VIDEO_JOB_MAX_AGE_MS = 60 * 60 * 1000;
 const VIDEO_RECONCILE_LIMIT = 10;
 async function reconcileActiveVideoJobs({ userId = null, limit = VIDEO_RECONCILE_LIMIT } = {}) {
@@ -871,7 +951,14 @@ async function reconcileActiveVideoJobs({ userId = null, limit = VIDEO_RECONCILE
     if (!job || !['queued', 'running'].includes(job.status)) continue;
     const ageMs = Date.now() - new Date(job.created_at).getTime();
     if (!Number.isFinite(ageMs)) continue;
-    const stuckNoTask = !job.provider_task_id && ageMs > VIDEO_JOB_NO_TASK_TIMEOUT_MS;
+    // >90s: the initial create call (60s timeout) cannot still be in
+    // flight, so restarting the loop cannot duplicate a provider task.
+    if (!job.provider_task_id && ageMs > 90000 && ageMs <= ENV.videoCreateRetryBudgetMs) {
+      startVideoCreateRetry(job); // restart loop after a server restart; guard dedupes
+      continue;
+    }
+    const stuckNoTask = !job.provider_task_id && !videoCreateRetries.has(job.id)
+      && ageMs > VIDEO_JOB_NO_TASK_TIMEOUT_MS;
     if (stuckNoTask || ageMs > VIDEO_JOB_MAX_AGE_MS) {
       // refundVideoJob locks the row and refunds exactly once; it also
       // no-ops if a concurrent poll just succeeded/refunded the job.
@@ -1157,26 +1244,18 @@ async function api(req, res, url) {
       if (reserved.duplicate) {
         return send(res, 200, { job: publicVideoJob(await refreshVideoJob(reserved.job)), balance: reserved.balance, duplicate: true });
       }
-      let providerData;
+      let job;
       try {
-        providerData = provider === 'agnes'
-          ? await agnesFetch('/v1/videos', {
-              method: 'POST',
-              body: {
-                model: ENV.agnesVideoModel, prompt, mode: 'text',
-                seconds: String(duration), size: resolution,
-                aspect_ratio: ratio, n: 1,
-              },
-            })
-          : await minimaxFetch('/v2/video_generation', {
-              method: 'POST',
-              body: {
-                model: ENV.minimaxVideoModel,
-                content: [{ type: 'text', text: prompt }],
-                resolution, duration, ratio, generate_audio: true,
-              },
-            });
-      } catch {
+        job = await createProviderVideoTask(reserved.job);
+      } catch (e) {
+        if (e.retryable) {
+          // Queue full / transient (e.g. Agnes 503): keep the job queued,
+          // retry create in the background, and return immediately; the
+          // client polls. Credits stay reserved; refund only happens if
+          // the retry budget is exhausted or a later error is terminal.
+          startVideoCreateRetry(reserved.job);
+          return send(res, 201, { job: publicVideoJob(reserved.job), balance: reserved.balance, duplicate: false });
+        }
         const refunded = await refundVideoJob(reserved.job.id, 'failed');
         return send(res, 502, {
           error: 'AI Video could not be started. Your credits were refunded. Please try again later.',
@@ -1185,21 +1264,6 @@ async function api(req, res, url) {
           balance: refunded?.balance ?? await getBalance(user.id),
         });
       }
-      const providerTaskId = extractProviderTaskId(providerData);
-      if (!providerTaskId) {
-        const refunded = await refundVideoJob(reserved.job.id, 'failed');
-        return send(res, 502, {
-          error: 'AI Video could not be started. Your credits were refunded. Please try again later.',
-          code: 'VIDEO_PROVIDER_ERROR',
-          job: publicVideoJob(refunded?.job || reserved.job),
-          balance: refunded?.balance ?? await getBalance(user.id),
-        });
-      }
-      const providerStatus = normalizeVideoStatus(
-        providerData?.task?.status || providerData?.status || providerData?.data?.task?.status || providerData?.data?.status);
-      const job = await one(
-        'UPDATE video_generations SET provider_task_id=$1, status=$2, updated_at=now() WHERE id=$3 RETURNING *',
-        [providerTaskId, providerStatus === 'succeeded' ? 'running' : providerStatus, reserved.job.id]);
       // A provider may already be terminal on create; refresh once so a
       // failed job refunds immediately instead of waiting for a poll.
       const refreshed = await refreshVideoJob(job);

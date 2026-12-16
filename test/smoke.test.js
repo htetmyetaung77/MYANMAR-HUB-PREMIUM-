@@ -81,7 +81,7 @@ async function main() {
       if (req.method === 'POST' && req.url === '/v2/video_generation') {
         videoCreates.push({ payload, auth: req.headers.authorization });
         if (videoCreateMode === 'fail') {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.writeHead(400, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ error: { message: 'mock provider failure with secret-looking detail' } }));
         }
         const prompt = payload.content?.[0]?.text || '';
@@ -109,6 +109,7 @@ async function main() {
 
   // mock Agnes video API (create + retrieve)
   let agnesCreateMode = 'ok';
+  let agnesQueueFullRemaining = 0;
   const agnesCreates = [];
   const agnesQueries = [];
   const agnesQueryCounts = {};
@@ -121,6 +122,16 @@ async function main() {
         if (agnesCreateMode === 'fail') {
           res.writeHead(500, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ error: { message: 'mock agnes failure with secret-looking detail' } }));
+        }
+        if (agnesCreateMode === 'bad-request') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: { message: 'mock agnes bad request with secret-looking detail' } }));
+        }
+        if (agnesCreateMode === 'queue-full-always'
+          || (agnesCreateMode === 'queue-full-then-ok' && agnesQueueFullRemaining > 0)) {
+          if (agnesQueueFullRemaining > 0) agnesQueueFullRemaining--;
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: { message: 'video queue is full, please retry later' } }));
         }
         const prompt = payload.prompt || '';
         const videoId = prompt.includes('fail-terminal') ? 'agnes-fail-terminal'
@@ -627,7 +638,7 @@ async function main() {
     const videoCreateFail = await call('/api/video/generate', { method: 'POST', token: tv,
       body: { prompt: 'provider will fail', ratio: '16:9', duration: 5, resolution: '480P', idempotencyKey: 'video-create-fail' } });
     videoCreateMode = 'ok';
-    check('Video provider create failure refunds 50 credits, no raw error leaked',
+    check('Video provider non-retryable create failure refunds 50 credits, no raw error leaked',
       videoCreateFail.status === 502 && videoCreateFail.data.balance === 430
       && videoCreateFail.data.job.status === 'failed' && videoCreateFail.data.job.refunded === true
       && !JSON.stringify(videoCreateFail.data).includes('secret-looking'),
@@ -670,7 +681,8 @@ async function main() {
     // --- AI Video (Agnes mock, primary even when MiniMax key also set) ---
     app.kill();
     await new Promise(r => app.on('exit', r));
-    spawnApp({ AGNES_API_KEY: 'test-agnes-key', MINIMAX_API_KEY: 'test-minimax-key', VIDEO_DAILY_LIMIT: '5' });
+    spawnApp({ AGNES_API_KEY: 'test-agnes-key', MINIMAX_API_KEY: 'test-minimax-key', VIDEO_DAILY_LIMIT: '5',
+      VIDEO_CREATE_RETRY_MS: '100', VIDEO_CREATE_RETRY_BUDGET_MS: '2500' });
     let healthy3 = false;
     for (let i = 0; i < 100; i++) {
       try { const h = await fetch(base + '/api/health'); if (h.ok && (await h.json()).ok) { healthy3 = true; break; } } catch {}
@@ -740,11 +752,11 @@ async function main() {
       && agnesDup.data.job.id === agnesOk.data.job.id
       && agnesDup.data.balance === 460 && agnesCreates.length === 1);
 
-    agnesCreateMode = 'fail';
+    agnesCreateMode = 'bad-request';
     const agnesCreateFail = await call('/api/video/generate', { method: 'POST', token: tag,
       body: { prompt: 'provider will fail', ratio: '16:9', duration: 5, resolution: '720P', idempotencyKey: 'agnes-create-fail' } });
     agnesCreateMode = 'ok';
-    check('Agnes create failure refunds 50 credits, no raw error leaked',
+    check('Agnes non-retryable 400 create failure fails fast, refunds 50 credits, no raw error leaked',
       agnesCreateFail.status === 502 && agnesCreateFail.data.balance === 460
       && agnesCreateFail.data.job.status === 'failed' && agnesCreateFail.data.job.refunded === true
       && !JSON.stringify(agnesCreateFail.data).includes('secret-looking'),
@@ -887,6 +899,58 @@ async function main() {
     const meAdmin = await call('/api/me', { token: ta });
     check('Admin publicUser unlimited flag, real balance not faked',
       meAdmin.data.user.unlimited === true && meAdmin.data.user.isAdmin === true && meAdmin.data.user.balance === 10);
+
+    // Queue-full retry: 503 twice, then success. Job stays queued (201,
+    // single 50-credit charge, no refund) and eventually succeeds.
+    // Balances here: tag=360, admin=10.
+    agnesCreateMode = 'queue-full-then-ok'; agnesQueueFullRemaining = 2;
+    const agnesCreatesBeforeQueue = agnesCreates.length;
+    const agnesQueued = await call('/api/video/generate', { method: 'POST', token: tag,
+      body: { prompt: 'queue full then ok scene', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'agnes-queue-retry' } });
+    check('Agnes 503 queue-full returns queued job immediately, single 50 charge, no refund',
+      agnesQueued.status === 201 && agnesQueued.data.job.status === 'queued'
+      && agnesQueued.data.job.creditsUsed === 50 && agnesQueued.data.balance === 310,
+      `(status=${agnesQueued.status} job=${agnesQueued.data.job?.status} balance=${agnesQueued.data.balance})`);
+    let agnesQueuedPoll = null;
+    for (let i = 0; i < 50; i++) {
+      await new Promise(r => setTimeout(r, 200));
+      agnesQueuedPoll = await call(`/api/video/jobs/${agnesQueued.data.job.id}`, { token: tag });
+      if (['succeeded', 'failed', 'cancelled'].includes(agnesQueuedPoll.data.job.status)) break;
+    }
+    agnesCreateMode = 'ok';
+    check('Agnes queue-full retries succeed: job succeeded, 3 create attempts, balance stays 310',
+      agnesQueuedPoll.data.job.status === 'succeeded'
+      && agnesQueuedPoll.data.job.videoUrl === 'https://example.com/agnes-video.mp4'
+      && agnesQueuedPoll.data.balance === 310
+      && agnesCreates.length === agnesCreatesBeforeQueue + 3,
+      `(job=${agnesQueuedPoll.data.job.status} balance=${agnesQueuedPoll.data.balance} creates=${agnesCreates.length - agnesCreatesBeforeQueue})`);
+    const agnesQueueGrantBack = await call(`/api/admin/users/${agnesRow.id}/credits`, { method: 'POST', token: ta, body: { amount: 50 } });
+    check('Queue-retry test user restored to 360', agnesQueueGrantBack.data.balance === 360,
+      `(balance=${agnesQueueGrantBack.data.balance})`);
+
+    // Persistent queue-full: retries until budget (2.5s in tests) ends,
+    // then fails + refunds exactly once.
+    agnesCreateMode = 'queue-full-always';
+    const agnesCreatesBeforePersistent = agnesCreates.length;
+    const agnesPersistent = await call('/api/video/generate', { method: 'POST', token: tag,
+      body: { prompt: 'queue full forever scene', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'agnes-queue-persistent' } });
+    check('Agnes persistent 503 starts queued with 50 reserved (360 -> 310)',
+      agnesPersistent.status === 201 && agnesPersistent.data.job.status === 'queued'
+      && agnesPersistent.data.balance === 310,
+      `(status=${agnesPersistent.status} job=${agnesPersistent.data.job?.status} balance=${agnesPersistent.data.balance})`);
+    let agnesPersistentPoll = null;
+    for (let i = 0; i < 50; i++) {
+      await new Promise(r => setTimeout(r, 200));
+      agnesPersistentPoll = await call(`/api/video/jobs/${agnesPersistent.data.job.id}`, { token: tag });
+      if (['succeeded', 'failed', 'cancelled'].includes(agnesPersistentPoll.data.job.status)) break;
+    }
+    agnesCreateMode = 'ok';
+    const agnesPersistentPoll2 = await call(`/api/video/jobs/${agnesPersistent.data.job.id}`, { token: tag });
+    check('Agnes persistent queue-full exhausts budget: failed + refunded exactly once (back to 360)',
+      agnesPersistentPoll.data.job.status === 'failed' && agnesPersistentPoll.data.job.refunded === true
+      && agnesPersistentPoll.data.balance === 360 && agnesPersistentPoll2.data.balance === 360
+      && agnesCreates.length > agnesCreatesBeforePersistent + 2,
+      `(job=${agnesPersistentPoll.data.job.status} balance=${agnesPersistentPoll.data.balance}/${agnesPersistentPoll2.data.balance} attempts=${agnesCreates.length - agnesCreatesBeforePersistent})`);
 
     // AI Audio Enhancer charge/refund (browser DSP; server only charges).
     // Balances here: tag=360, t1=4, admin=10.

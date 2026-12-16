@@ -47,7 +47,7 @@ const I18N = {
     videoPrompt:'Video အကြောင်းအရာ ရိုက်ထည့်ပါ', videoPromptPh:'ဥပမာ — ရန်ကုန်မြို့ ညနေခင်း၊ လက်ဖက်ရည်ဆိုင်ရှေ့မှာ လူငယ်တွေ ရယ်မောနေကြတယ်၊ cinematic camera movement…',
     ratio:'အချိုးအစား', duration:'ကြာချိန်', resolution:'Resolution', seconds:'စက္ကန့်',
     videoCost:'ကုန်ကျမယ့် Credits', videoGenerate:'🎬 Video ထုတ်မယ်', videoGenerating:'Video ဖန်တီးနေပါတယ်…',
-    videoQueued:'⏳ တန်းစီနေပါတယ်…', videoRunning:'🎬 Video ထုတ်နေပါတယ်… ခဏစောင့်ပါ',
+    videoQueued:'⏳ တန်းစီနေပါတယ်… အလိုအလျောက် ထပ်ကြိုးစားနေပါတယ်၊ ခဏစောင့်ပါ', videoRunning:'🎬 Video ထုတ်နေပါတယ်… ခဏစောင့်ပါ',
     videoSuccess:'✅ Video ရပြီ!', videoFailed:'❌ Video ထုတ်မရပါ။ Credits ပြန်အမ်းပြီးပါပြီ။',
     videoSetup:'🚧 AI Video မကြာမီ လာမယ်', videoSetupSub:'Video provider setup မပြီးသေးပါ။ အခုချိန်မှာ Credits လုံးဝ မဖြတ်ပါ။',
     recentVideos:'🕘 မကြာသေးခင် Video များ', noVideos:'Video မထုတ်ရသေးပါ။ ပထမဆုံး video လေး စမ်းထုတ်ကြည့်ပါ။',
@@ -107,7 +107,7 @@ const I18N = {
     videoPrompt:'Describe your video', videoPromptPh:'e.g. Yangon at sunset, young friends laughing outside a tea shop, cinematic camera movement…',
     ratio:'Aspect ratio', duration:'Duration', resolution:'Resolution', seconds:'seconds',
     videoCost:'Credits cost', videoGenerate:'🎬 Generate Video', videoGenerating:'Creating your video…',
-    videoQueued:'⏳ Queued…', videoRunning:'🎬 Generating video… please wait',
+    videoQueued:'⏳ Waiting in queue… auto-retrying, please wait', videoRunning:'🎬 Generating video… please wait',
     videoSuccess:'✅ Your video is ready!', videoFailed:'❌ Video failed. Your credits were refunded.',
     videoSetup:'🚧 AI Video coming soon', videoSetupSub:'Video provider setup is not finished yet. No credits will be charged right now.',
     recentVideos:'🕘 Recent Videos', noVideos:'No videos yet. Create your first one.',
@@ -524,7 +524,7 @@ function openVideoTool() {
   }
   async function pollJob(jobId) {
     let delay = 3000;
-    for (let attempt = 0; attempt < 70 && !cancelled; attempt++) {
+    for (let attempt = 0; attempt < 140 && !cancelled; attempt++) {
       await new Promise(r => setTimeout(r, delay));
       if (cancelled) return;
       delay = Math.min(6000, delay + 500);
