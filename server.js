@@ -724,7 +724,7 @@ function videoProviderError() {
   e.status = 502; e.code = 'VIDEO_PROVIDER_ERROR'; e.expose = true;
   return e;
 }
-async function videoProviderFetch(base, key, pathname, options = {}) {
+async function videoProviderFetch(provider, base, key, pathname, options = {}) {
   let r;
   try {
     r = await fetch(`${base}${pathname}`, {
@@ -736,16 +736,25 @@ async function videoProviderFetch(base, key, pathname, options = {}) {
       body: options.body ? JSON.stringify(options.body) : undefined,
       signal: AbortSignal.timeout(60000),
     });
-  } catch { throw videoProviderError(); }
+  } catch (e) {
+    // Safe diagnostics only: never log the key, prompt, or request body.
+    console.error(`[video] ${provider} ${options.method || 'GET'} ${pathname.split('?')[0]} network error: ${e?.name || 'Error'} ${String(e?.cause?.code || e?.message || '').slice(0, 120)}`);
+    throw videoProviderError();
+  }
   const raw = await r.text().catch(() => '');
   let data = null;
   try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
   const baseCode = data?.base_resp?.status_code;
-  if (!r.ok || !data || (baseCode !== undefined && Number(baseCode) !== 0)) throw videoProviderError();
+  if (!r.ok || !data || (baseCode !== undefined && Number(baseCode) !== 0)) {
+    const detail = data?.error?.message || data?.error?.code || data?.message || data?.code
+      || data?.base_resp?.status_msg || (data ? 'unexpected response shape' : 'non-JSON response');
+    console.error(`[video] ${provider} ${options.method || 'GET'} ${pathname.split('?')[0]} HTTP ${r.status}: ${String(detail).replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 300)}`);
+    throw videoProviderError();
+  }
   return data;
 }
-const minimaxFetch = (pathname, options) => videoProviderFetch(ENV.minimaxBase, ENV.minimaxKey, pathname, options);
-const agnesFetch = (pathname, options) => videoProviderFetch(ENV.agnesBase, ENV.agnesKey, pathname, options);
+const minimaxFetch = (pathname, options) => videoProviderFetch('minimax', ENV.minimaxBase, ENV.minimaxKey, pathname, options);
+const agnesFetch = (pathname, options) => videoProviderFetch('agnes', ENV.agnesBase, ENV.agnesKey, pathname, options);
 function extractProviderTaskId(data) {
   const id = data?.video_id || data?.task_id || data?.task?.id || data?.task?.task_id || data?.id
     || data?.data?.video_id || data?.data?.task_id || data?.data?.task?.id || data?.data?.id;
