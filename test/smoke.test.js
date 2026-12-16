@@ -935,6 +935,18 @@ async function main() {
       && audioAppJs.includes('OfflineAudioContext') && audioAppJs.includes('DynamicsCompressor')
       && audioAppJs.includes('/api/audio/enhance') && audioAppJs.includes('/api/audio/refund')
       && audioAppJs.includes('encodeWav'));
+    check('RNNoise WASM denoise markers in app.js (loader, rn_process, fallback)',
+      audioAppJs.includes('RNNOISE_WASM_B64') && audioAppJs.includes('rnnoiseDenoise')
+      && audioAppJs.includes('rn_process') && audioAppJs.includes('rn_create'));
+    const b64Match = audioAppJs.match(/RNNOISE_WASM_B64 =\s*([\s\S]*?);/);
+    const wasmBytes = b64Match ? Buffer.from(b64Match[1].replace(/[^A-Za-z0-9+/=]/g, ''), 'base64') : Buffer.alloc(0);
+    check('embedded RNNoise wasm decodes with wasm magic',
+      wasmBytes.length > 100000 && wasmBytes.subarray(0, 4).toString('hex') === '0061736d',
+      `(bytes=${wasmBytes.length})`);
+    const noticesResp = await fetch(base + '/THIRD_PARTY_NOTICES.md');
+    const noticesText = await noticesResp.text();
+    check('Third-party notices served (RNNoise BSD attribution)',
+      noticesResp.status === 200 && noticesText.includes('RNNoise') && noticesText.includes('BSD-3-Clause'));
 
     const stFb = await call('/api/admin/statistics', { token: ta });
     check('Statistics includes feedback summary',

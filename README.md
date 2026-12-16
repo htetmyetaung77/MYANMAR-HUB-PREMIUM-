@@ -48,10 +48,12 @@ KBZPay / WavePay / AYA Pay manual payment verification၊ referral system နဲ
   တစ်နေ့ user တစ်ယောက် video အရေအတွက် ကန့်သတ်ချက်၊
   Agnes free tier အတွက် တစ်ချိန်တည်း video တစ်ခုသာ generating ခွင့်ပြုခြင်း)
 - 🎙️ AI Audio Enhancer — audio ဖိုင် upload (MP3/WAV/M4A/OGG/WebM, အများဆုံး 25MB / ၅ မိနစ်)
-  သို့မဟုတ် mic နဲ့ အသံသွင်းပြီး browser Web Audio DSP (noise gate + EQ + compressor +
-  normalization, Light/Balanced/Strong preset) နဲ့ နောက်ခံဆူညံသံ လျှော့ကာ အသံကြည်လင်အောင်
+  သို့မဟုတ် mic နဲ့ အသံသွင်းပြီး RNNoise neural denoise (WebAssembly, `public/rnnoise.wasm`
+  134KB self-hosted, BSD-3-Clause; @katana-video/web-denoise MIT — `public/THIRD_PARTY_NOTICES.md`
+  ကြည့်ပါ) + browser DSP (noise gate + EQ + compressor + normalization,
+  Light/Balanced/Strong preset) နဲ့ နောက်ခံဆူညံသံ လျှော့ကာ အသံကြည်လင်အောင်
   လုပ်ခြင်း၊ before/after player + enhanced WAV download။ ဖိုင်ကို server ပေါ် မတင်ပါ
-  (ဖုန်း browser ထဲမှာပဲ process လုပ်သည်)၊ neural model (RNNoise/VoiceFixer) မဟုတ်ပါ။
+  (ဖုန်း browser ထဲမှာပဲ process လုပ်သည်)၊ WASM load မရရင် DSP-only fallback။
   5 credits / ကြိမ် (Admin အခမဲ့)၊ process fail ဖြစ်ရင် credits ပြန်အမ်းခြင်း
 - 💬 Feedback — Home နဲ့ Profile မှာ **💬 Feedback ပေးရန်** button ပါပြီး ⭐ rating (1–5)၊
   category (အထွေထွေ / Bug / Feature အကြံပြု / Payment / အခြား) နဲ့ စာသား (optional) ပို့နိုင်ပါတယ်
