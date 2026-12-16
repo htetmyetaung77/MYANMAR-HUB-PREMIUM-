@@ -50,6 +50,10 @@ const I18N = {
     videoQueued:'⏳ တန်းစီနေပါတယ်… အလိုအလျောက် ထပ်ကြိုးစားနေပါတယ်၊ ခဏစောင့်ပါ', videoRunning:'🎬 Video ထုတ်နေပါတယ်… ခဏစောင့်ပါ',
     videoSuccess:'✅ Video ရပြီ!', videoFailed:'❌ Video ထုတ်မရပါ။ Credits ပြန်အမ်းပြီးပါပြီ။',
     videoSetup:'🚧 AI Video မကြာမီ လာမယ်', videoSetupSub:'Video provider setup မပြီးသေးပါ။ အခုချိန်မှာ Credits လုံးဝ မဖြတ်ပါ။',
+    videoMaintenance:'🛠 Video feature ကို ပြင်ဆင်နေပါသည်',
+    videoMaintenanceSub:'ပြင်ဆင်ပြီးရင် ပြန်ဖွင့်ပေးပါမယ်။ ပြင်ဆင်နေစဉ်အတွင်း Credits လုံးဝ မဖြတ်ပါ။',
+    videoMaintenanceAdmin:'🛡️ Admin test mode — ပြင်ဆင်နေစဉ် စမ်းသပ်ဖို့ Video ထုတ်နိုင်ပါတယ်',
+    videoAdminTest:'Admin test mode',
     recentVideos:'🕘 မကြာသေးခင် Video များ', noVideos:'Video မထုတ်ရသေးပါ။ ပထမဆုံး video လေး စမ်းထုတ်ကြည့်ပါ။',
     download:'⬇️ Download', openVideo:'▶️ ဖွင့်ကြည့်မယ်', videoTimeout:'ကြာနေလို့ စောင့်တာ ရပ်လိုက်ပါတယ်။ Video က Recent ထဲမှာ ဆက်ရှိနေပြီး နောက်မှ ပြန်ကြည့်နိုင်ပါတယ်။',
     videoFrom:'credits က စတင်',
@@ -110,6 +114,10 @@ const I18N = {
     videoQueued:'⏳ Waiting in queue… auto-retrying, please wait', videoRunning:'🎬 Generating video… please wait',
     videoSuccess:'✅ Your video is ready!', videoFailed:'❌ Video failed. Your credits were refunded.',
     videoSetup:'🚧 AI Video coming soon', videoSetupSub:'Video provider setup is not finished yet. No credits will be charged right now.',
+    videoMaintenance:'🛠 AI Video is under maintenance',
+    videoMaintenanceSub:'It will reopen when fixed. No credits are deducted during maintenance.',
+    videoMaintenanceAdmin:'🛡️ Admin test mode — you can still generate to verify the fix',
+    videoAdminTest:'Admin test mode',
     recentVideos:'🕘 Recent Videos', noVideos:'No videos yet. Create your first one.',
     download:'⬇️ Download', openVideo:'▶️ Open video', videoTimeout:'Stopped waiting because it is taking long. Your video stays in Recent Videos to check later.',
     videoFrom:'credits from',
@@ -419,12 +427,15 @@ const videoResolutions = () => {
 };
 const videoMinCost = () => Math.min(...videoResolutions().map(r =>
   (state.config?.videoCreditsPerSec?.[r] || VIDEO_CREDITS_PER_SEC[r] || 10) * 5));
+// Maintenance flag from /api/config (server default ON). Non-admins see
+// the notice and cannot generate; admins can still test-generate.
+const videoMaintenance = () => Boolean(state.config?.videoMaintenance);
 const videoCardHtml = () => `
   <button class="video-card" data-open-video>
-    <span class="vc-icon">🎬</span>
+    <span class="vc-icon">${videoMaintenance() ? '🛠' : '🎬'}</span>
     <span class="vc-text"><b>${t('videoTitle')} <span class="premium-tag">${t('premium')}</span></b>
-    <small>${t('videoSub')}</small></span>
-    <span class="cost">${isAdminUser() ? t('adminFree') : `🪙 ${videoMinCost()}+ ${t('videoFrom')}`}</span><span class="arrow">›</span>
+    <small>${videoMaintenance() ? t('videoMaintenance') : t('videoSub')}</small></span>
+    <span class="cost">${videoMaintenance() && !isAdminUser() ? '🛠' : isAdminUser() ? t('adminFree') : `🪙 ${videoMinCost()}+ ${t('videoFrom')}`}</span><span class="arrow">›</span>
   </button>`;
 function bindVideoButtons(root) {
   root.querySelectorAll('[data-open-video]').forEach(b => b.onclick = () => { haptic(); openVideoTool(); });
@@ -432,6 +443,11 @@ function bindVideoButtons(root) {
 const safeVideoUrl = u => (/^https?:\/\//i.test(u || '') ? u : '');
 function openVideoTool() {
   const configured = Boolean(state.config?.videoConfigured);
+  const maintenance = videoMaintenance();
+  const admin = isAdminUser();
+  // During maintenance only admins may generate (live-test the fix);
+  // everyone else sees the notice with the generate action disabled.
+  const canGenerate = configured && (!maintenance || admin);
   const resolutions = videoResolutions();
   let ratio = '9:16', duration = 5, busy = false, cancelled = false;
   let resolution = resolutions.includes('768P') ? '768P' : resolutions[resolutions.length - 1];
@@ -439,31 +455,33 @@ function openVideoTool() {
   const sheet = openSheet(`
     <h2>${t('videoTitle')} <span class="premium-tag">${t('premium')}</span></h2>
     <p class="sub" style="margin-bottom:2px">${t('videoSub')}</p>
-    ${configured ? '' : `<div class="notice" style="margin-top:12px"><b>${t('videoSetup')}</b><br>${t('videoSetupSub')}</div>`}
+    ${maintenance ? `<div class="notice" style="margin-top:12px"><b>${t('videoMaintenance')}</b><br>${t('videoMaintenanceSub')}${admin && configured ? `<br>${t('videoMaintenanceAdmin')}` : ''}</div>`
+      : configured ? '' : `<div class="notice" style="margin-top:12px"><b>${t('videoSetup')}</b><br>${t('videoSetupSub')}</div>`}
     <label class="fl">${t('videoPrompt')}</label>
-    <textarea class="ta" id="video-prompt" maxlength="2000" placeholder="${esc(t('videoPromptPh'))}" ${configured ? '' : 'disabled'}></textarea>
+    <textarea class="ta" id="video-prompt" maxlength="2000" placeholder="${esc(t('videoPromptPh'))}" ${canGenerate ? '' : 'disabled'}></textarea>
     <label class="fl">${t('ratio')}</label>
     <div class="seg" id="video-ratio">
-      ${['9:16','16:9','1:1'].map(r => `<button data-v="${r}" class="${r===ratio?'on':''}">${r}</button>`).join('')}
+      ${['9:16','16:9','1:1'].map(r => `<button data-v="${r}" class="${r===ratio?'on':''}" ${canGenerate ? '' : 'disabled'}>${r}</button>`).join('')}
     </div>
     <label class="fl">${t('duration')}</label>
     <div class="seg" id="video-duration">
-      ${[5].map(d => `<button data-v="${d}" class="${d===duration?'on':''}">${d} ${t('seconds')}</button>`).join('')}
+      ${[5].map(d => `<button data-v="${d}" class="${d===duration?'on':''}" ${canGenerate ? '' : 'disabled'}>${d} ${t('seconds')}</button>`).join('')}
     </div>
     <label class="fl">${t('resolution')}</label>
     <div class="seg" id="video-resolution">
-      ${resolutions.map(r => `<button data-v="${esc(r)}" class="${r===resolution?'on':''}">${esc(r)}</button>`).join('')}
+      ${resolutions.map(r => `<button data-v="${esc(r)}" class="${r===resolution?'on':''}" ${canGenerate ? '' : 'disabled'}>${esc(r)}</button>`).join('')}
     </div>
     <div class="kv" style="margin-top:14px"><span>${t('balance')}</span><b>🪙 <span id="video-balance">${state.user.balance}</span></b></div>
     <div class="kv"><span>${t('videoCost')}</span><b style="color:#fde68a"><span id="video-cost">${costLabel(cost())}</span></b></div>
-    <button class="btn" id="video-gen" style="margin-top:16px" ${configured ? '' : 'disabled'}>${configured ? `${t('videoGenerate')} · ${costLabel(cost())}` : t('videoSetup')}</button>
+    <button class="btn" id="video-gen" style="margin-top:16px" ${canGenerate ? '' : 'disabled'}>${maintenance && !admin ? t('videoMaintenance') : configured ? `${t('videoGenerate')} · ${maintenance && admin ? t('videoAdminTest') : costLabel(cost())}` : t('videoSetup')}</button>
     <div id="video-out" style="margin-top:16px"></div>
     <div class="section-head"><h2>${t('recentVideos')}</h2></div>
     <div class="card" id="video-recent"><div class="empty">${t('loading')}</div></div>`);
   sheetCleanup = () => { cancelled = true; };
   const paintCost = () => {
     sheet.querySelector('#video-cost').textContent = costLabel(cost());
-    if (configured && !busy) sheet.querySelector('#video-gen').innerHTML = `${t('videoGenerate')} · ${costLabel(cost())}`;
+    if (canGenerate && !busy) sheet.querySelector('#video-gen').innerHTML =
+      `${t('videoGenerate')} · ${maintenance && admin ? t('videoAdminTest') : costLabel(cost())}`;
   };
   const segBind = (id, apply) => sheet.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => {
     if (busy) return;
@@ -546,7 +564,7 @@ function openVideoTool() {
     }
   }
   sheet.querySelector('#video-gen').onclick = async () => {
-    if (busy || !configured) return;
+    if (busy || !canGenerate) return;
     const prompt = sheet.querySelector('#video-prompt').value.trim();
     if (!prompt) { toast(t('videoPrompt') + ' ✍️', 'err'); return; }
     if (!isAdminUser() && state.user.balance < cost()) { toast(`🪙 ${t('videoCost')}: ${cost()} · ${t('balance')}: ${state.user.balance}`, 'err'); return; }
@@ -575,7 +593,7 @@ function openVideoTool() {
       loadRecent();
     } finally {
       busy = false;
-      if (!cancelled) { btn.disabled = !configured; paintCost(); }
+      if (!cancelled) { btn.disabled = !canGenerate; paintCost(); }
     }
   };
   loadRecent();

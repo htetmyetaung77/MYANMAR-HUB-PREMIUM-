@@ -225,7 +225,10 @@ async function main() {
         AGNES_API_KEY: '', AGNES_API_BASE_URL: `http://127.0.0.1:${agnesPort}`,
         AGNES_VIDEO_MODEL: 'agnes-video-2.5-flash',
         MINIMAX_API_KEY: '', MINIMAX_API_BASE_URL: `http://127.0.0.1:${minimaxPort}`,
-        MINIMAX_VIDEO_MODEL: 'MiniMax-H3-Lite', VIDEO_DAILY_LIMIT: '5', ...extraEnv },
+        MINIMAX_VIDEO_MODEL: 'MiniMax-H3-Lite', VIDEO_DAILY_LIMIT: '5',
+        // Empty = unset-equivalent: maintenance defaults ON. Phases that
+        // exercise normal user video flows pass 'false' explicitly.
+        VIDEO_MAINTENANCE_MODE: '', ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     app.stderr.on('data', d => process.stderr.write('[app] ' + d));
@@ -262,17 +265,19 @@ async function main() {
     check('User auth + welcome credits', user1.status === 200 && user1.data.user.balance === 10, `(balance=${user1.data.user.balance})`);
     const t1 = user1.data.token, ta = admin.data.token;
 
-    check('Video unconfigured in config/health booleans only',
+    check('Video unconfigured in config/health booleans only, maintenance defaults ON',
       cfg.data.videoConfigured === false && cfg.data.videoProvider === null
+      && cfg.data.videoMaintenance === true
       && !JSON.stringify(cfg.data).includes('MINIMAX_API_KEY')
       && !JSON.stringify(cfg.data).includes('AGNES_API_KEY'));
     const videoUnconfigured = await call('/api/video/generate', { method: 'POST', token: t1,
       body: { prompt: 'Yangon sunset', ratio: '9:16', duration: 5, resolution: '768P', idempotencyKey: 'video-unconfigured' } });
     const meUnconfigured = await call('/api/me', { token: t1 });
-    check('Video unconfigured -> 503 setup, no deduction, no provider call',
-      videoUnconfigured.status === 503 && meUnconfigured.data.user.balance === 10
+    check('Video maintenance (default ON) -> 503 VIDEO_MAINTENANCE, no deduction, no provider call',
+      videoUnconfigured.status === 503 && videoUnconfigured.data.code === 'VIDEO_MAINTENANCE'
+      && meUnconfigured.data.user.balance === 10
       && videoCreates.length === 0 && agnesCreates.length === 0,
-      `(status=${videoUnconfigured.status} balance=${meUnconfigured.data.user.balance} creates=${videoCreates.length})`);
+      `(status=${videoUnconfigured.status} code=${videoUnconfigured.data.code} balance=${meUnconfigured.data.user.balance} creates=${videoCreates.length})`);
 
     const tools = await call('/api/tools', { token: t1 });
     check('10 AI tools', tools.data.tools.length === 10);
@@ -347,7 +352,7 @@ async function main() {
     // --- restart persistence: kill the app server, restart against same DB ---
     app.kill();
     await new Promise(r => app.on('exit', r));
-    spawnApp({ MINIMAX_API_KEY: 'test-minimax-key', VIDEO_DAILY_LIMIT: '2' });
+    spawnApp({ MINIMAX_API_KEY: 'test-minimax-key', VIDEO_DAILY_LIMIT: '2', VIDEO_MAINTENANCE_MODE: 'false' });
     let healthy2 = false;
     for (let i = 0; i < 100; i++) {
       try { const h = await fetch(base + '/api/health'); if (h.ok && (await h.json()).ok) { healthy2 = true; break; } } catch {}
@@ -586,6 +591,7 @@ async function main() {
       && cfgVideo.data.videoCreditsPerSec['480P'] === 10
       && cfgVideo.data.videoCreditsPerSec['768P'] === 16
       && cfgVideo.data.videoDailyLimit === 2
+      && cfgVideo.data.videoMaintenance === false
       && !JSON.stringify(cfgVideo.data).includes('test-minimax-key'));
 
     const videoPoor = await call('/api/auth/telegram', { method: 'POST', body: { initData: makeInitData({ id: 777777, first_name: 'VideoPoor' }) } });
@@ -682,6 +688,7 @@ async function main() {
     app.kill();
     await new Promise(r => app.on('exit', r));
     spawnApp({ AGNES_API_KEY: 'test-agnes-key', MINIMAX_API_KEY: 'test-minimax-key', VIDEO_DAILY_LIMIT: '5',
+      VIDEO_MAINTENANCE_MODE: 'false',
       VIDEO_CREATE_RETRY_MS: '100', VIDEO_CREATE_RETRY_BUDGET_MS: '2500' });
     let healthy3 = false;
     for (let i = 0; i < 100; i++) {
@@ -696,6 +703,7 @@ async function main() {
       && JSON.stringify(cfgAgnes.data.videoResolutions) === JSON.stringify(['720P'])
       && cfgAgnes.data.videoCreditsPerSec['720P'] === 10
       && cfgAgnes.data.videoDailyLimit === 5
+      && cfgAgnes.data.videoMaintenance === false
       && !JSON.stringify(cfgAgnes.data).includes('test-agnes-key')
       && !JSON.stringify(cfgAgnes.data).includes('test-minimax-key'));
 
@@ -1016,6 +1024,58 @@ async function main() {
     check('Statistics includes feedback summary',
       stFb.data.feedback?.total === 6 && stFb.data.feedback?.averageRating === 4.2
       && stFb.data.feedback?.unread === 5, JSON.stringify(stFb.data.feedback));
+
+    // --- AI Video maintenance (default ON, configured provider) ---
+    // Restart with Agnes configured but VIDEO_MAINTENANCE_MODE unset:
+    // non-admins are blocked before deduction/provider call, admin can
+    // still generate for live testing, status endpoints keep working.
+    // Balances here: tag=360, admin=10.
+    app.kill();
+    await new Promise(r => app.on('exit', r));
+    spawnApp({ AGNES_API_KEY: 'test-agnes-key', MINIMAX_API_KEY: 'test-minimax-key', VIDEO_DAILY_LIMIT: '5',
+      VIDEO_CREATE_RETRY_MS: '100', VIDEO_CREATE_RETRY_BUDGET_MS: '2500' });
+    let healthy4 = false;
+    for (let i = 0; i < 100; i++) {
+      try { const h = await fetch(base + '/api/health'); if (h.ok && (await h.json()).ok) { healthy4 = true; break; } } catch {}
+      await new Promise(r => setTimeout(r, 200));
+    }
+    check('Health ok after maintenance restart', healthy4);
+    const cfgMaint = await call('/api/config');
+    check('Maintenance config: videoMaintenance true, provider still configured',
+      cfgMaint.data.videoMaintenance === true && cfgMaint.data.videoConfigured === true
+      && cfgMaint.data.videoProvider === 'agnes');
+    const agnesCreatesBeforeMaint = agnesCreates.length;
+    const maintBlocked = await call('/api/video/generate', { method: 'POST', token: tag,
+      body: { prompt: 'maintenance blocked scene', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'video-maintenance-1' } });
+    const meMaint = await call('/api/me', { token: tag });
+    check('Maintenance blocks non-admin generate: 503 VIDEO_MAINTENANCE, no deduction, no provider call',
+      maintBlocked.status === 503 && maintBlocked.data.code === 'VIDEO_MAINTENANCE'
+      && String(maintBlocked.data.error).includes('ပြင်ဆင်နေပါသည်')
+      && meMaint.data.user.balance === 360
+      && agnesCreates.length === agnesCreatesBeforeMaint,
+      `(status=${maintBlocked.status} code=${maintBlocked.data.code} balance=${meMaint.data.user.balance} creates=${agnesCreates.length - agnesCreatesBeforeMaint})`);
+    const maintJobs = await call('/api/video/jobs', { token: tag });
+    check('Maintenance: jobs status endpoint still works and exposes flag',
+      maintJobs.status === 200 && maintJobs.data.videoMaintenance === true
+      && maintJobs.data.balance === 360 && Array.isArray(maintJobs.data.jobs));
+    const maintAdmin = await call('/api/video/generate', { method: 'POST', token: ta,
+      body: { prompt: 'admin maintenance test scene', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'video-maintenance-admin' } });
+    check('Maintenance: admin still generates free (test mode), balance stays 10',
+      maintAdmin.status === 201 && maintAdmin.data.job.creditsUsed === 0 && maintAdmin.data.balance === 10
+      && agnesCreates.length === agnesCreatesBeforeMaint + 1,
+      `(status=${maintAdmin.status} balance=${maintAdmin.data.balance} creates=${agnesCreates.length - agnesCreatesBeforeMaint})`);
+    const maintAdminPoll = await call(`/api/video/jobs/${maintAdmin.data.job.id}`, { token: ta });
+    check('Maintenance: admin test job completes via status endpoint',
+      maintAdminPoll.status === 200 && maintAdminPoll.data.job.status === 'succeeded'
+      && maintAdminPoll.data.job.videoUrl === 'https://example.com/agnes-video.mp4');
+    const maintAppJs = await (await fetch(base + '/app.js')).text();
+    check('Maintenance UI strings in app.js (Burmese notice, sub-line, admin test mode, flag)',
+      maintAppJs.includes('🛠 Video feature ကို ပြင်ဆင်နေပါသည်')
+      && maintAppJs.includes('ပြင်ဆင်ပြီးရင် ပြန်ဖွင့်ပေးပါမယ်')
+      && maintAppJs.includes('Credits လုံးဝ မဖြတ်ပါ')
+      && maintAppJs.includes('AI Video is under maintenance')
+      && maintAppJs.includes('Admin test mode')
+      && maintAppJs.includes('videoMaintenance'));
   } finally {
     if (app) app.kill();
     if (pgProc) pgProc.kill('SIGTERM');

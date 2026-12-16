@@ -40,6 +40,13 @@ const ENV = {
   // total budget. Defaults: ~25s backoff for up to ~5 minutes.
   videoCreateRetryMs: (() => { const n = Math.trunc(Number(process.env.VIDEO_CREATE_RETRY_MS)); return Number.isFinite(n) && n > 0 ? n : 25000; })(),
   videoCreateRetryBudgetMs: (() => { const n = Math.trunc(Number(process.env.VIDEO_CREATE_RETRY_BUDGET_MS)); return Number.isFinite(n) && n > 0 ? n : 5 * 60 * 1000; })(),
+  // AI Video maintenance notice: ON by default (unset/empty/true) so the
+  // notice shows immediately on deploy while generation is being fixed.
+  // Set VIDEO_MAINTENANCE_MODE=false to reopen. Admins can still generate
+  // during maintenance for live testing; non-admins are blocked before
+  // any credit deduction.
+  videoMaintenance: !['false', '0', 'off', 'no'].includes(
+    String(process.env.VIDEO_MAINTENANCE_MODE || '').trim().toLowerCase()),
   databaseUrl: process.env.DATABASE_URL || '',
   allowDevAuth: process.env.ALLOW_DEV_AUTH === 'true',
   webappUrl: process.env.WEBAPP_URL || '',
@@ -987,6 +994,7 @@ async function api(req, res, url) {
         botUsername: ENV.botUsername, devAuth: ENV.allowDevAuth,
         aiConfigured: Boolean(ENV.aiKey), telegramConfigured: Boolean(ENV.botToken),
         videoConfigured: videoConfigured(), videoProvider: videoProvider(),
+        videoMaintenance: ENV.videoMaintenance,
         videoResolutions: videoResolutions(), videoCreditsPerSec: videoCreditsPerSec(),
         videoDailyLimit: ENV.videoDailyLimit,
         audioEnhanceCost: AUDIO_ENHANCE_COST,
@@ -1173,6 +1181,15 @@ async function api(req, res, url) {
         const refreshed = await refreshVideoJob(existing);
         return send(res, 200, { job: publicVideoJob(refreshed), balance: await getBalance(user.id), duplicate: true });
       }
+      // Maintenance: non-admins cannot start new jobs (blocked before any
+      // credit deduction or provider call). Admins proceed as before so
+      // the fix can be live-tested before reopening. Existing jobs above
+      // and the status endpoints below keep working during maintenance.
+      if (ENV.videoMaintenance && !isAdmin(user)) {
+        return fail(res, 503,
+          '🛠 Video feature ကို ပြင်ဆင်နေပါသည်။ ပြင်ပြီးရင် ပြန်ဖွင့်ပေးပါမယ်။ Credits မဖြတ်ပါ။ (AI Video is under maintenance and will reopen when fixed. No credits were deducted.)',
+          'VIDEO_MAINTENANCE');
+      }
       if (!videoConfigured()) {
         return fail(res, 503, 'AI Video is coming soon. Admin: set AGNES_API_KEY (free trial) or MINIMAX_API_KEY to enable it. No credits were deducted.', 'SETUP_REQUIRED');
       }
@@ -1278,6 +1295,7 @@ async function api(req, res, url) {
       const rows = await query('SELECT * FROM video_generations WHERE user_id=$1 ORDER BY id DESC LIMIT 20', [user.id]);
       return send(res, 200, { jobs: rows.map(publicVideoJob), balance: await getBalance(user.id),
         videoConfigured: videoConfigured(), videoProvider: videoProvider(),
+        videoMaintenance: ENV.videoMaintenance,
         videoResolutions: videoResolutions(), videoCreditsPerSec: videoCreditsPerSec() });
     }
     const videoJobMatch = p.match(/^\/api\/video\/jobs\/(\d+)$/);
