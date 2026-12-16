@@ -107,6 +107,62 @@ async function main() {
   await new Promise(r => minimaxMock.listen(0, r));
   const minimaxPort = minimaxMock.address().port;
 
+  // mock Agnes video API (create + retrieve)
+  let agnesCreateMode = 'ok';
+  const agnesCreates = [];
+  const agnesQueries = [];
+  const agnesQueryCounts = {};
+  const agnesMock = http.createServer((req, res) => {
+    let body = ''; req.on('data', c => body += c);
+    req.on('end', () => {
+      const payload = JSON.parse(body || '{}');
+      if (req.method === 'POST' && req.url === '/v1/videos') {
+        agnesCreates.push({ payload, auth: req.headers.authorization });
+        if (agnesCreateMode === 'fail') {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: { message: 'mock agnes failure with secret-looking detail' } }));
+        }
+        const prompt = payload.prompt || '';
+        const videoId = prompt.includes('fail-terminal') ? 'agnes-fail-terminal'
+          : prompt.includes('agnes-stuck') ? 'agnes-stuck-1'
+          : prompt.includes('agnes-list-slow') ? 'agnes-list-slow-1'
+          : prompt.includes('agnes-slow') ? 'agnes-slow-1'
+          : `agnes-ok-${agnesCreates.length}`;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ video_id: videoId, status: 'queued' }));
+      }
+      if (req.method === 'GET' && req.url.startsWith('/agnesapi?')) {
+        const u = new URL(req.url, 'http://localhost');
+        const videoId = u.searchParams.get('video_id');
+        agnesQueries.push({ videoId, modelName: u.searchParams.get('model_name'), auth: req.headers.authorization });
+        agnesQueryCounts[videoId] = (agnesQueryCounts[videoId] || 0) + 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (videoId === 'agnes-fail-terminal') {
+          // first query (immediate post-create refresh) still running,
+          // later polls terminal-fail so the poll-refund path is exercised
+          return res.end(JSON.stringify({ status: agnesQueryCounts[videoId] === 1 ? 'running' : 'failed' }));
+        }
+        if (videoId === 'agnes-stuck-1') {
+          // never finishes: only the stuck-job timeout can free it
+          return res.end(JSON.stringify({ status: 'running' }));
+        }
+        if (videoId === 'agnes-list-slow-1' && agnesQueryCounts[videoId] === 1) {
+          return res.end(JSON.stringify({ status: 'running' }));
+        }
+        if (videoId === 'agnes-slow-1' && agnesQueryCounts[videoId] <= 2) {
+          // create-refresh + one busy-check reconcile stay running;
+          // the next reconcile sees it completed
+          return res.end(JSON.stringify({ status: 'running' }));
+        }
+        return res.end(JSON.stringify({ status: 'completed', url: 'https://example.com/agnes-video.mp4' }));
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not found' }));
+    });
+  });
+  await new Promise(r => agnesMock.listen(0, r));
+  const agnesPort = agnesMock.address().port;
+
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mah-test-'));
   const port = 18765;
   const pgPort = 20000 + Math.floor(Math.random() * 20000);
@@ -155,6 +211,8 @@ async function main() {
         DATABASE_URL: databaseUrl, ALLOW_DEV_AUTH: 'false',
         WEBAPP_URL: 'https://myanmar-ai-hub.example.com',
         TELEGRAM_API_BASE_URL: `http://127.0.0.1:${tgPort}`,
+        AGNES_API_KEY: '', AGNES_API_BASE_URL: `http://127.0.0.1:${agnesPort}`,
+        AGNES_VIDEO_MODEL: 'agnes-video-2.5-flash',
         MINIMAX_API_KEY: '', MINIMAX_API_BASE_URL: `http://127.0.0.1:${minimaxPort}`,
         MINIMAX_VIDEO_MODEL: 'MiniMax-H3-Lite', VIDEO_DAILY_LIMIT: '5', ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -194,12 +252,15 @@ async function main() {
     const t1 = user1.data.token, ta = admin.data.token;
 
     check('Video unconfigured in config/health booleans only',
-      cfg.data.videoConfigured === false && !JSON.stringify(cfg.data).includes('MINIMAX_API_KEY'));
+      cfg.data.videoConfigured === false && cfg.data.videoProvider === null
+      && !JSON.stringify(cfg.data).includes('MINIMAX_API_KEY')
+      && !JSON.stringify(cfg.data).includes('AGNES_API_KEY'));
     const videoUnconfigured = await call('/api/video/generate', { method: 'POST', token: t1,
       body: { prompt: 'Yangon sunset', ratio: '9:16', duration: 5, resolution: '768P', idempotencyKey: 'video-unconfigured' } });
     const meUnconfigured = await call('/api/me', { token: t1 });
     check('Video unconfigured -> 503 setup, no deduction, no provider call',
-      videoUnconfigured.status === 503 && meUnconfigured.data.user.balance === 10 && videoCreates.length === 0,
+      videoUnconfigured.status === 503 && meUnconfigured.data.user.balance === 10
+      && videoCreates.length === 0 && agnesCreates.length === 0,
       `(status=${videoUnconfigured.status} balance=${meUnconfigured.data.user.balance} creates=${videoCreates.length})`);
 
     const tools = await call('/api/tools', { token: t1 });
@@ -495,8 +556,10 @@ async function main() {
 
     // --- AI Video (MiniMax mock): pricing 480P=50, 768P=80 credits / 5s ---
     const cfgVideo = await call('/api/config');
-    check('Video configured boolean + pricing in config (no key leaked)',
+    check('MiniMax fallback config: provider + pricing (no key leaked)',
       cfgVideo.data.videoConfigured === true
+      && cfgVideo.data.videoProvider === 'minimax'
+      && JSON.stringify(cfgVideo.data.videoResolutions) === JSON.stringify(['480P', '768P'])
       && cfgVideo.data.videoCreditsPerSec['480P'] === 10
       && cfgVideo.data.videoCreditsPerSec['768P'] === 16
       && cfgVideo.data.videoDailyLimit === 2
@@ -592,6 +655,212 @@ async function main() {
     const videoOtherUser = await call(`/api/video/jobs/${videoOk.data.job.id}`, { token: t1 });
     check('Video job of another user -> 404', videoOtherUser.status === 404);
 
+    // --- AI Video (Agnes mock, primary even when MiniMax key also set) ---
+    app.kill();
+    await new Promise(r => app.on('exit', r));
+    spawnApp({ AGNES_API_KEY: 'test-agnes-key', MINIMAX_API_KEY: 'test-minimax-key', VIDEO_DAILY_LIMIT: '5' });
+    let healthy3 = false;
+    for (let i = 0; i < 100; i++) {
+      try { const h = await fetch(base + '/api/health'); if (h.ok && (await h.json()).ok) { healthy3 = true; break; } } catch {}
+      await new Promise(r => setTimeout(r, 200));
+    }
+    check('Health ok after Agnes restart', healthy3);
+    const cfgAgnes = await call('/api/config');
+    check('Agnes primary config: 720P only, 10 credits/sec (no keys leaked)',
+      cfgAgnes.data.videoConfigured === true
+      && cfgAgnes.data.videoProvider === 'agnes'
+      && JSON.stringify(cfgAgnes.data.videoResolutions) === JSON.stringify(['720P'])
+      && cfgAgnes.data.videoCreditsPerSec['720P'] === 10
+      && cfgAgnes.data.videoDailyLimit === 5
+      && !JSON.stringify(cfgAgnes.data).includes('test-agnes-key')
+      && !JSON.stringify(cfgAgnes.data).includes('test-minimax-key'));
+
+    const agnesPoor = await call('/api/video/generate', { method: 'POST', token: videoPoor.data.token,
+      body: { prompt: 'tea shop', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'agnes-poor-1' } });
+    check('Agnes insufficient credits -> 402, no provider call',
+      agnesPoor.status === 402 && agnesCreates.length === 0,
+      `(status=${agnesPoor.status} creates=${agnesCreates.length})`);
+
+    const agnesUser = await call('/api/auth/telegram', { method: 'POST', body: { initData: makeInitData({ id: 999999, first_name: 'AgnesUser' }) } });
+    const tag = agnesUser.data.token;
+    const allUsersAgnes = await call('/api/admin/users', { token: ta });
+    const agnesRow = allUsersAgnes.data.users.find(u => String(u.telegram_id) === '999999');
+    const agnesGrant = await call(`/api/admin/users/${agnesRow.id}/credits`, { method: 'POST', token: ta, body: { amount: 500 } });
+    check('Agnes test user granted credits (510)', agnesGrant.status === 200 && agnesGrant.data.balance === 510,
+      `(balance=${agnesGrant.data.balance})`);
+
+    const agnesBadRes = await call('/api/video/generate', { method: 'POST', token: tag,
+      body: { prompt: 'tea shop', ratio: '9:16', duration: 5, resolution: '768P', idempotencyKey: 'agnes-bad-res' } });
+    check('Agnes rejects non-720P resolution, no provider call',
+      agnesBadRes.status === 400 && agnesCreates.length === 0);
+
+    const minimaxCreatesBeforeAgnes = videoCreates.length;
+    const agnesOk = await call('/api/video/generate', { method: 'POST', token: tag,
+      body: { prompt: 'Yangon tea shop at sunset', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'agnes-ok-1' } });
+    check('Agnes create deducts 50 credits (720P 5s), MiniMax untouched',
+      agnesOk.status === 201 && agnesOk.data.balance === 460
+      && agnesOk.data.job.creditsUsed === 50 && agnesOk.data.job.provider === 'agnes'
+      && agnesOk.data.job.resolution === '720P'
+      && videoCreates.length === minimaxCreatesBeforeAgnes,
+      `(status=${agnesOk.status} balance=${agnesOk.data.balance})`);
+    check('Agnes create payload contract',
+      agnesCreates.length === 1
+      && agnesCreates[0].auth === 'Bearer test-agnes-key'
+      && agnesCreates[0].payload.model === 'agnes-video-2.5-flash'
+      && agnesCreates[0].payload.prompt === 'Yangon tea shop at sunset'
+      && agnesCreates[0].payload.mode === 'text'
+      && agnesCreates[0].payload.seconds === '5'
+      && agnesCreates[0].payload.size === '720P'
+      && agnesCreates[0].payload.aspect_ratio === '9:16'
+      && agnesCreates[0].payload.n === 1);
+    const agnesPoll = await call(`/api/video/jobs/${agnesOk.data.job.id}`, { token: tag });
+    check('Agnes poll completed with top-level URL (retrieve contract)',
+      agnesPoll.status === 200 && agnesPoll.data.job.status === 'succeeded'
+      && agnesPoll.data.job.videoUrl === 'https://example.com/agnes-video.mp4'
+      && agnesPoll.data.balance === 460
+      && agnesQueries.length >= 1
+      && agnesQueries[0].modelName === 'agnes-video-2.5-flash'
+      && agnesQueries[0].auth === 'Bearer test-agnes-key');
+    const agnesDup = await call('/api/video/generate', { method: 'POST', token: tag,
+      body: { prompt: 'Yangon tea shop at sunset', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'agnes-ok-1' } });
+    check('Agnes duplicate idempotency: no double charge/create',
+      agnesDup.status === 200 && agnesDup.data.duplicate === true
+      && agnesDup.data.job.id === agnesOk.data.job.id
+      && agnesDup.data.balance === 460 && agnesCreates.length === 1);
+
+    agnesCreateMode = 'fail';
+    const agnesCreateFail = await call('/api/video/generate', { method: 'POST', token: tag,
+      body: { prompt: 'provider will fail', ratio: '16:9', duration: 5, resolution: '720P', idempotencyKey: 'agnes-create-fail' } });
+    agnesCreateMode = 'ok';
+    check('Agnes create failure refunds 50 credits, no raw error leaked',
+      agnesCreateFail.status === 502 && agnesCreateFail.data.balance === 460
+      && agnesCreateFail.data.job.status === 'failed' && agnesCreateFail.data.job.refunded === true
+      && !JSON.stringify(agnesCreateFail.data).includes('secret-looking'),
+      `(status=${agnesCreateFail.status} balance=${agnesCreateFail.data.balance})`);
+
+    const agnesTerminal = await call('/api/video/generate', { method: 'POST', token: tag,
+      body: { prompt: 'fail-terminal scene', ratio: '1:1', duration: 5, resolution: '720P', idempotencyKey: 'agnes-terminal-fail' } });
+    check('Agnes terminal-fail job deducts 50 first',
+      agnesTerminal.status === 201 && agnesTerminal.data.balance === 410,
+      `(balance=${agnesTerminal.data.balance})`);
+    const agnesTerminalPoll = await call(`/api/video/jobs/${agnesTerminal.data.job.id}`, { token: tag });
+    const agnesTerminalPoll2 = await call(`/api/video/jobs/${agnesTerminal.data.job.id}`, { token: tag });
+    check('Agnes terminal failed poll refunds exactly once',
+      agnesTerminalPoll.data.job.status === 'failed' && agnesTerminalPoll.data.job.refunded === true
+      && agnesTerminalPoll.data.balance === 460 && agnesTerminalPoll2.data.balance === 460,
+      `(${agnesTerminalPoll.data.balance}/${agnesTerminalPoll2.data.balance})`);
+
+    // Global free-tier guard: one slow Agnes job blocks everyone else.
+    const agnesSlow = await call('/api/video/generate', { method: 'POST', token: tag,
+      body: { prompt: 'agnes-slow river scene', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'agnes-slow' } });
+    check('Agnes slow job stays running (-50)',
+      agnesSlow.status === 201 && agnesSlow.data.balance === 410
+      && agnesSlow.data.job.status === 'running',
+      `(status=${agnesSlow.status} balance=${agnesSlow.data.balance} job=${agnesSlow.data.job?.status})`);
+    const agnesCreatesBeforeBusy = agnesCreates.length;
+    const agnesBusy = await call('/api/video/generate', { method: 'POST', token: t1,
+      body: { prompt: 'another user video', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'agnes-busy' } });
+    const meBusy = await call('/api/me', { token: t1 });
+    check('Agnes busy guard -> 429 VIDEO_BUSY, no deduction/provider create (reconcile saw it still running)',
+      agnesBusy.status === 429 && agnesBusy.data.code === 'VIDEO_BUSY'
+      && meBusy.data.user.balance === 154 && agnesCreates.length === agnesCreatesBeforeBusy,
+      `(status=${agnesBusy.status} balance=${meBusy.data.user.balance})`);
+    // The slow job's owner never polls again. The provider has now
+    // completed it, so another user's generate attempt must reconcile
+    // it, free the busy guard, and proceed instead of 429ing forever.
+    const agnesReconciled = await call('/api/video/generate', { method: 'POST', token: t1,
+      body: { prompt: 'another user video after reconcile', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'agnes-reconciled' } });
+    check('Abandoned Agnes job reconciled by another user: guard freed, attempt proceeds (-50)',
+      agnesReconciled.status === 201 && agnesReconciled.data.balance === 104
+      && agnesReconciled.data.job.status === 'succeeded'
+      && agnesCreates.length === agnesCreatesBeforeBusy + 1,
+      `(status=${agnesReconciled.status} balance=${agnesReconciled.data.balance})`);
+    const agnesJobs = await call('/api/video/jobs', { token: tag });
+    const agnesSlowListed = agnesJobs.data.jobs?.find(j => j.id === agnesSlow.data.job.id);
+    check('Agnes recent jobs list (4 jobs, own only, abandoned slow job succeeded without owner polling)',
+      agnesJobs.status === 200 && agnesJobs.data.jobs.length === 4
+      && agnesJobs.data.jobs.every(j => j.provider === 'agnes')
+      && agnesSlowListed?.status === 'succeeded'
+      && agnesSlowListed?.videoUrl === 'https://example.com/agnes-video.mp4'
+      && agnesJobs.data.balance === 410,
+      `(jobs=${agnesJobs.data.jobs?.length} slow=${agnesSlowListed?.status} balance=${agnesJobs.data.balance})`);
+    const agnesOtherUser = await call(`/api/video/jobs/${agnesOk.data.job.id}`, { token: t1 });
+    check('Agnes job of another user -> 404', agnesOtherUser.status === 404);
+
+    // Stuck job: provider stays 'running' forever. Backdate it past the
+    // 60-minute bound; another user's generate attempt must fail +
+    // refund it exactly once and then proceed.
+    const agnesStuck = await call('/api/video/generate', { method: 'POST', token: tag,
+      body: { prompt: 'agnes-stuck river scene', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'agnes-stuck' } });
+    check('Agnes stuck job starts running (-50)',
+      agnesStuck.status === 201 && agnesStuck.data.balance === 360
+      && agnesStuck.data.job.status === 'running',
+      `(status=${agnesStuck.status} balance=${agnesStuck.data.balance} job=${agnesStuck.data.job?.status})`);
+    const { Client } = require('pg');
+    const pgClient = new Client({ connectionString: databaseUrl });
+    await pgClient.connect();
+    await pgClient.query(
+      "UPDATE video_generations SET created_at = now() - interval '61 minutes' WHERE id=$1",
+      [agnesStuck.data.job.id]);
+    await pgClient.end();
+    const agnesAfterStuck = await call('/api/video/generate', { method: 'POST', token: t1,
+      body: { prompt: 'video after stuck reconcile', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'agnes-after-stuck' } });
+    check('Stuck Agnes job timed out by another user attempt, which then proceeds (-50)',
+      agnesAfterStuck.status === 201 && agnesAfterStuck.data.balance === 54
+      && agnesAfterStuck.data.job.status === 'succeeded',
+      `(status=${agnesAfterStuck.status} balance=${agnesAfterStuck.data.balance})`);
+    const agnesJobsAfterStuck = await call('/api/video/jobs', { token: tag });
+    const agnesStuckListed = agnesJobsAfterStuck.data.jobs?.find(j => j.id === agnesStuck.data.job.id);
+    const agnesStuckPoll = await call(`/api/video/jobs/${agnesStuck.data.job.id}`, { token: tag });
+    check('Stuck job failed + refunded exactly once (owner 360 -> 410, repeat poll no double refund)',
+      agnesJobsAfterStuck.data.jobs.length === 5
+      && agnesStuckListed?.status === 'failed' && agnesStuckListed?.refunded === true
+      && agnesJobsAfterStuck.data.balance === 410
+      && agnesStuckPoll.data.job.status === 'failed' && agnesStuckPoll.data.balance === 410,
+      `(jobs=${agnesJobsAfterStuck.data.jobs?.length} stuck=${agnesStuckListed?.status} balance=${agnesJobsAfterStuck.data.balance}/${agnesStuckPoll.data.balance})`);
+
+    // Crash-mid-create job: no provider_task_id recorded. Past the
+    // 10-minute bound it must also be failed + refunded by reconcile.
+    const agnesNoTask = await call('/api/video/generate', { method: 'POST', token: tag,
+      body: { prompt: 'agnes-stuck harbour scene', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'agnes-stuck-notask' } });
+    check('Agnes no-task job starts running (-50)',
+      agnesNoTask.status === 201 && agnesNoTask.data.balance === 360
+      && agnesNoTask.data.job.status === 'running',
+      `(status=${agnesNoTask.status} balance=${agnesNoTask.data.balance})`);
+    const pgClient2 = new Client({ connectionString: databaseUrl });
+    await pgClient2.connect();
+    await pgClient2.query(
+      "UPDATE video_generations SET provider_task_id=NULL, created_at = now() - interval '11 minutes' WHERE id=$1",
+      [agnesNoTask.data.job.id]);
+    await pgClient2.end();
+    const agnesAfterNoTask = await call('/api/video/generate', { method: 'POST', token: t1,
+      body: { prompt: 'video after no-task reconcile', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'agnes-after-notask' } });
+    const agnesJobsAfterNoTask = await call('/api/video/jobs', { token: tag });
+    const agnesNoTaskListed = agnesJobsAfterNoTask.data.jobs?.find(j => j.id === agnesNoTask.data.job.id);
+    check('No-task job >10min failed + refunded by reconcile, attempt proceeds (owner back to 410)',
+      agnesAfterNoTask.status === 201 && agnesAfterNoTask.data.balance === 4
+      && agnesJobsAfterNoTask.data.jobs.length === 6
+      && agnesNoTaskListed?.status === 'failed' && agnesNoTaskListed?.refunded === true
+      && agnesJobsAfterNoTask.data.balance === 410,
+      `(status=${agnesAfterNoTask.status} balance=${agnesAfterNoTask.data.balance} owner=${agnesJobsAfterNoTask.data.balance})`);
+
+    // GET /api/video/jobs refreshes the caller's own active jobs, so
+    // reopening the app shows completion without polling the single job.
+    const agnesListSlow = await call('/api/video/generate', { method: 'POST', token: tag,
+      body: { prompt: 'agnes-list-slow harbour scene', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'agnes-list-slow' } });
+    check('Agnes list-slow job starts running (-50)',
+      agnesListSlow.status === 201 && agnesListSlow.data.balance === 360
+      && agnesListSlow.data.job.status === 'running',
+      `(status=${agnesListSlow.status} balance=${agnesListSlow.data.balance} job=${agnesListSlow.data.job?.status})`);
+    const agnesJobsRefreshed = await call('/api/video/jobs', { token: tag });
+    const agnesListSlowListed = agnesJobsRefreshed.data.jobs?.find(j => j.id === agnesListSlow.data.job.id);
+    check('Jobs list refreshes own active job to succeeded (7 jobs, balance 360)',
+      agnesJobsRefreshed.status === 200 && agnesJobsRefreshed.data.jobs.length === 7
+      && agnesListSlowListed?.status === 'succeeded'
+      && agnesListSlowListed?.videoUrl === 'https://example.com/agnes-video.mp4'
+      && agnesJobsRefreshed.data.balance === 360,
+      `(jobs=${agnesJobsRefreshed.data.jobs?.length} job=${agnesListSlowListed?.status} balance=${agnesJobsRefreshed.data.balance})`);
+
     const stFb = await call('/api/admin/statistics', { token: ta });
     check('Statistics includes feedback summary',
       stFb.data.feedback?.total === 6 && stFb.data.feedback?.averageRating === 4.2
@@ -602,6 +871,7 @@ async function main() {
     ai.close();
     tgMock.close();
     minimaxMock.close();
+    agnesMock.close();
     await new Promise(r => setTimeout(r, 1500));
     fs.rmSync(tmp, { recursive: true, force: true });
   }

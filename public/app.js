@@ -49,7 +49,7 @@ const I18N = {
     videoCost:'ကုန်ကျမယ့် Credits', videoGenerate:'🎬 Video ထုတ်မယ်', videoGenerating:'Video ဖန်တီးနေပါတယ်…',
     videoQueued:'⏳ တန်းစီနေပါတယ်…', videoRunning:'🎬 Video ထုတ်နေပါတယ်… ခဏစောင့်ပါ',
     videoSuccess:'✅ Video ရပြီ!', videoFailed:'❌ Video ထုတ်မရပါ။ Credits ပြန်အမ်းပြီးပါပြီ။',
-    videoSetup:'🚧 AI Video မကြာမီ လာမယ်', videoSetupSub:'MiniMax setup မပြီးသေးပါ။ အခုချိန်မှာ Credits လုံးဝ မဖြတ်ပါ။',
+    videoSetup:'🚧 AI Video မကြာမီ လာမယ်', videoSetupSub:'Video provider setup မပြီးသေးပါ။ အခုချိန်မှာ Credits လုံးဝ မဖြတ်ပါ။',
     recentVideos:'🕘 မကြာသေးခင် Video များ', noVideos:'Video မထုတ်ရသေးပါ။ ပထမဆုံး video လေး စမ်းထုတ်ကြည့်ပါ။',
     download:'⬇️ Download', openVideo:'▶️ ဖွင့်ကြည့်မယ်', videoTimeout:'ကြာနေလို့ စောင့်တာ ရပ်လိုက်ပါတယ်။ Video က Recent ထဲမှာ ဆက်ရှိနေပြီး နောက်မှ ပြန်ကြည့်နိုင်ပါတယ်။',
     videoFrom:'credits က စတင်' },
@@ -96,7 +96,7 @@ const I18N = {
     videoCost:'Credits cost', videoGenerate:'🎬 Generate Video', videoGenerating:'Creating your video…',
     videoQueued:'⏳ Queued…', videoRunning:'🎬 Generating video… please wait',
     videoSuccess:'✅ Your video is ready!', videoFailed:'❌ Video failed. Your credits were refunded.',
-    videoSetup:'🚧 AI Video coming soon', videoSetupSub:'MiniMax setup is not finished yet. No credits will be charged right now.',
+    videoSetup:'🚧 AI Video coming soon', videoSetupSub:'Video provider setup is not finished yet. No credits will be charged right now.',
     recentVideos:'🕘 Recent Videos', noVideos:'No videos yet. Create your first one.',
     download:'⬇️ Download', openVideo:'▶️ Open video', videoTimeout:'Stopped waiting because it is taking long. Your video stays in Recent Videos to check later.',
     videoFrom:'credits from' },
@@ -379,14 +379,22 @@ function openFeedback() {
     }
   };
 }
-// ---------- AI Video (MiniMax) ----------
-const VIDEO_CREDITS_PER_SEC = { '480P': 10, '768P': 16 };
+// ---------- AI Video (Agnes primary, MiniMax fallback) ----------
+// Resolution options/pricing come from /api/config (provider-dependent:
+// Agnes = 720P only, MiniMax = 480P/768P); these are offline fallbacks.
+const VIDEO_CREDITS_PER_SEC = { '480P': 10, '720P': 10, '768P': 16 };
+const videoResolutions = () => {
+  const fromConfig = state.config?.videoResolutions;
+  return Array.isArray(fromConfig) && fromConfig.length ? fromConfig : ['720P'];
+};
+const videoMinCost = () => Math.min(...videoResolutions().map(r =>
+  (state.config?.videoCreditsPerSec?.[r] || VIDEO_CREDITS_PER_SEC[r] || 10) * 5));
 const videoCardHtml = () => `
   <button class="video-card" data-open-video>
     <span class="vc-icon">🎬</span>
     <span class="vc-text"><b>${t('videoTitle')} <span class="premium-tag">${t('premium')}</span></b>
     <small>${t('videoSub')}</small></span>
-    <span class="cost">🪙 50+ ${t('videoFrom')}</span><span class="arrow">›</span>
+    <span class="cost">🪙 ${videoMinCost()}+ ${t('videoFrom')}</span><span class="arrow">›</span>
   </button>`;
 function bindVideoButtons(root) {
   root.querySelectorAll('[data-open-video]').forEach(b => b.onclick = () => { haptic(); openVideoTool(); });
@@ -394,7 +402,9 @@ function bindVideoButtons(root) {
 const safeVideoUrl = u => (/^https?:\/\//i.test(u || '') ? u : '');
 function openVideoTool() {
   const configured = Boolean(state.config?.videoConfigured);
-  let ratio = '9:16', duration = 5, resolution = '768P', busy = false, cancelled = false;
+  const resolutions = videoResolutions();
+  let ratio = '9:16', duration = 5, busy = false, cancelled = false;
+  let resolution = resolutions.includes('768P') ? '768P' : resolutions[resolutions.length - 1];
   const cost = () => (state.config?.videoCreditsPerSec?.[resolution] || VIDEO_CREDITS_PER_SEC[resolution]) * duration;
   const sheet = openSheet(`
     <h2>${t('videoTitle')} <span class="premium-tag">${t('premium')}</span></h2>
@@ -412,7 +422,7 @@ function openVideoTool() {
     </div>
     <label class="fl">${t('resolution')}</label>
     <div class="seg" id="video-resolution">
-      ${['480P','768P'].map(r => `<button data-v="${r}" class="${r===resolution?'on':''}">${r}</button>`).join('')}
+      ${resolutions.map(r => `<button data-v="${esc(r)}" class="${r===resolution?'on':''}">${esc(r)}</button>`).join('')}
     </div>
     <div class="kv" style="margin-top:14px"><span>${t('balance')}</span><b>🪙 <span id="video-balance">${state.user.balance}</span></b></div>
     <div class="kv"><span>${t('videoCost')}</span><b style="color:#fde68a">🪙 <span id="video-cost">${cost()}</span></b></div>

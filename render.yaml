@@ -25,6 +25,10 @@ services:
         value: https://api.cohere.ai/compatibility/v1
       - key: AI_MODEL
         value: command-a-03-2025
+      - key: AGNES_API_BASE_URL
+        value: https://apihub.agnes-ai.com
+      - key: AGNES_VIDEO_MODEL
+        value: agnes-video-2.5-flash
       - key: MINIMAX_API_BASE_URL
         value: https://api.minimax.io
       - key: MINIMAX_VIDEO_MODEL
@@ -44,8 +48,10 @@ services:
         sync: false
       - key: AI_API_KEY
         sync: false
-      # MiniMax AI Video key (optional until the owner creates a MiniMax
-      # account, adds balance, and approves production deploy).
+      # Agnes AI Video key (free trial, primary provider; server env only).
+      - key: AGNES_API_KEY
+        sync: false
+      # MiniMax AI Video key (optional fallback; needs account balance).
       - key: MINIMAX_API_KEY
         sync: false
       - key: WEBAPP_URL

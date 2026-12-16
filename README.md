@@ -41,10 +41,12 @@ KBZPay / WavePay / AYA Pay manual payment verification၊ referral system နဲ
 - 🌐 မြန်မာ Unicode default + English switcher (Settings/Profile မှာ)
 - ℹ️ Profile မှာ About & Help / FAQ — credits အလုပ်လုပ်ပုံ၊ KBZPay/WavePay/AYA Pay နဲ့ ဝယ်နည်း
   (admin verification), referral နဲ့ support လမ်းညွှန်၊ app version နဲ့ **Creator by HTET MYET AUNG** credit
-- 🎬 AI Video (MiniMax official API) — စာသားကနေ အသံပါ video အတို ဖန်တီးခြင်း
-  (launch MVP: ၅ စက္ကန့်သာ၊ 9:16 / 16:9 / 1:1၊ 480P / 768P၊ polling + video player/download၊
-  recent jobs၊ provider fail ဖြစ်ရင် credits အလိုအလျောက် ပြန်အမ်းခြင်း၊
-  တစ်နေ့ user တစ်ယောက် video အရေအတွက် ကန့်သတ်ချက်)
+- 🎬 AI Video (Agnes free trial primary၊ MiniMax fallback) — စာသားကနေ video အတို ဖန်တီးခြင်း
+  (launch MVP: ၅ စက္ကန့်သာ၊ 9:16 / 16:9 / 1:1၊ Agnes ဆိုရင် 720P တစ်မျိုးတည်း 50 credits၊
+  MiniMax ဆိုရင် 480P / 768P၊ polling + video player/download၊ recent jobs၊
+  provider fail ဖြစ်ရင် credits အလိုအလျောက် ပြန်အမ်းခြင်း၊
+  တစ်နေ့ user တစ်ယောက် video အရေအတွက် ကန့်သတ်ချက်၊
+  Agnes free tier အတွက် တစ်ချိန်တည်း video တစ်ခုသာ generating ခွင့်ပြုခြင်း)
 - 💬 Feedback — Home နဲ့ Profile မှာ **💬 Feedback ပေးရန်** button ပါပြီး ⭐ rating (1–5)၊
   category (အထွေထွေ / Bug / Feature အကြံပြု / Payment / အခြား) နဲ့ စာသား (optional) ပို့နိုင်ပါတယ်
   (တစ်နေ့ အများဆုံး ၅ ကြိမ်)။ ပို့လိုက်တာနဲ့ Admin ဆီ Bot ကနေ အသိပေးစာ တန်းရောက်ပြီး
@@ -67,26 +69,38 @@ ai_generations, video_generations, payment_requests, referrals, referral_rewards
 OpenAI (သို့) OpenRouter လို OpenAI-compatible provider ဆီက API key ယူပါ။
 Key မထည့်ရသေးရင် app က fake result မပြဘဲ setup message ပဲ ပြပါမယ်၊ credit လည်း မဖြတ်ပါ။
 
-### ၂.၁။ AI Video (MiniMax) Setup
-AI Video tool က MiniMax official API (`MiniMax-H3-Lite`) ကို သုံးပါတယ်။
-Server environment variables (key ကို chat/Git ထဲ လုံးဝ မထည့်ပါနဲ့):
+### ၂.၁။ AI Video (Agnes / MiniMax) Setup
+AI Video tool က provider နှစ်ခု ထောက်ပံ့ပါတယ် — **Agnes** (`agnes-video-2.5-flash`,
+free trial) က primary ဖြစ်ပြီး `AGNES_API_KEY` ထည့်ထားရင် အရင်သုံးပါတယ်။
+`AGNES_API_KEY` မရှိဘဲ `MINIMAX_API_KEY` ပဲ ရှိရင် MiniMax (`MiniMax-H3-Lite`) ကို
+fallback အဖြစ် သုံးပါတယ်။ Server environment variables
+(key တွေကို chat/Git ထဲ လုံးဝ မထည့်ပါနဲ့):
 
 ```
-MINIMAX_API_KEY=            # MiniMax pay-as-you-go API key (server env only)
+AGNES_API_KEY=              # Agnes API key (server env only)
+AGNES_API_BASE_URL=https://apihub.agnes-ai.com
+AGNES_VIDEO_MODEL=agnes-video-2.5-flash
+MINIMAX_API_KEY=            # MiniMax pay-as-you-go API key (fallback, server env only)
 MINIMAX_API_BASE_URL=https://api.minimax.io
 MINIMAX_VIDEO_MODEL=MiniMax-H3-Lite
 VIDEO_DAILY_LIMIT=5         # per-user daily video cap (failed/refunded jobs မရေတွက်ပါ)
 ```
 
-- Provider စျေး: 480P **$0.025/စက္ကန့်**၊ 768P **$0.04/စက္ကန့်**
-- App credits: 480P **10 credits/စက္ကန့်** (၅ စက္ကန့် = **50 credits**)၊
+- **Agnes (primary):** လက်ရှိ trial က **$0/စက္ကန့်** (limited-time)၊ 720P တစ်မျိုးတည်း၊
+  ၄–၁၂ စက္ကန့် ရပေမယ့် app မှာ launch အဖြစ် **၅ စက္ကန့် = 50 credits**
+  (10 credits/စက္ကန့်) တစ်မျိုးတည်း ဖွင့်ထားပါတယ်။ Free tier ကန့်သတ်ချက်အရ
+  တစ်ချိန်တည်း video **တစ်ခုသာ** generating ခွင့်ပြုပြီး နောက်တစ်ခု ထပ်တောင်းရင်
+  `VIDEO_BUSY` (429) ပြန်ပြီး credits မဖြတ်ပါ။ Trial ပြီးသွားရင် provider စျေး
+  ပြန်စစ်ပြီး credits စျေး ပြန်ညှိရန် လိုနိုင်ပါတယ်။
+- **MiniMax (fallback):** Provider စျေး 480P **$0.025/စက္ကန့်**၊ 768P **$0.04/စက္ကန့်**။
+  App credits: 480P **10 credits/စက္ကန့်** (၅ စက္ကန့် = **50 credits**)၊
   768P **16 credits/စက္ကန့်** (၅ စက္ကန့် = **80 credits**)
   (အသက်သာဆုံး credit တန်ဖိုး PRO 1,000 credits / 15,000 MMK = 15 MMK/credit နဲ့
   တွက်ပြီး provider cost အောက် မရောင်းမိအောင် သတ်မှတ်ထားပါတယ်)
-- `MINIMAX_API_KEY` မထည့်ရသေးရင် tool က “coming soon / setup required” ပြပြီး
-  credits လုံးဝ မဖြတ်ပါ။
-- ⚠️ Production မှာ ဖွင့်ဖို့ MiniMax account + balance လိုပြီး deploy အတွက်
-  owner ရဲ့ သီးခြား approval လိုပါတယ်။
+- Key နှစ်ခုလုံး မထည့်ရသေးရင် tool က “coming soon / setup required” ပြပြီး
+  credits လုံးဝ မဖြတ်ပါ။ Job တိုင်းမှာ သုံးခဲ့တဲ့ provider ကို DB ထဲ သိမ်းထားပြီး
+  polling က အဲဒီ provider ကိုပဲ ပြန်မေးပါတယ်။
+- ⚠️ Production မှာ ဖွင့်ဖို့ deploy အတွက် owner ရဲ့ သီးခြား approval လိုပါတယ်။
 
 ### ၃။ Local မှာ စမ်းရန်
 ```bash

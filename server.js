@@ -29,6 +29,9 @@ const ENV = {
   aiKey: process.env.AI_API_KEY || '',
   aiBase: (process.env.AI_API_BASE_URL || 'https://api.cohere.ai/compatibility/v1').replace(/\/$/, ''),
   aiModel: process.env.AI_MODEL || 'command-a-03-2025',
+  agnesKey: process.env.AGNES_API_KEY || '',
+  agnesBase: (process.env.AGNES_API_BASE_URL || 'https://apihub.agnes-ai.com').replace(/\/$/, ''),
+  agnesVideoModel: process.env.AGNES_VIDEO_MODEL || 'agnes-video-2.5-flash',
   minimaxKey: process.env.MINIMAX_API_KEY || '',
   minimaxBase: (process.env.MINIMAX_API_BASE_URL || 'https://api.minimax.io').replace(/\/$/, ''),
   minimaxVideoModel: process.env.MINIMAX_VIDEO_MODEL || 'MiniMax-H3-Lite',
@@ -211,7 +214,8 @@ CREATE TABLE IF NOT EXISTS video_generations(
   prompt TEXT NOT NULL,
   ratio TEXT NOT NULL CHECK(ratio IN ('9:16','16:9','1:1')),
   duration INTEGER NOT NULL CHECK(duration = 5),
-  resolution TEXT NOT NULL CHECK(resolution IN ('480P','768P')),
+  resolution TEXT NOT NULL CHECK(resolution IN ('480P','720P','768P')),
+  provider TEXT NOT NULL DEFAULT 'minimax' CHECK(provider IN ('agnes','minimax')),
   status TEXT NOT NULL DEFAULT 'queued'
     CHECK(status IN ('queued','running','succeeded','failed','cancelled')),
   provider_task_id TEXT,
@@ -225,6 +229,35 @@ CREATE TABLE IF NOT EXISTS video_generations(
   UNIQUE(user_id, idempotency_key));
 CREATE INDEX IF NOT EXISTS idx_video_user ON video_generations(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_video_status ON video_generations(user_id, status, created_at DESC);
+-- Additive migration for databases created before Agnes support: existing
+-- rows keep provider='minimax'; the resolution check is widened to 720P.
+-- Idempotent: safe to run on every startup.
+ALTER TABLE video_generations ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT 'minimax';
+DO $$
+DECLARE r RECORD;
+BEGIN
+  FOR r IN
+    SELECT conname FROM pg_constraint
+    WHERE conrelid = 'video_generations'::regclass AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%resolution%'
+      AND pg_get_constraintdef(oid) NOT LIKE '%720P%'
+  LOOP
+    EXECUTE format('ALTER TABLE video_generations DROP CONSTRAINT %I', r.conname);
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                 WHERE conrelid = 'video_generations'::regclass
+                   AND conname = 'video_generations_resolution_check') THEN
+    ALTER TABLE video_generations ADD CONSTRAINT video_generations_resolution_check
+      CHECK(resolution IN ('480P','720P','768P'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                 WHERE conrelid = 'video_generations'::regclass
+                   AND conname = 'video_generations_provider_check') THEN
+    ALTER TABLE video_generations ADD CONSTRAINT video_generations_provider_check
+      CHECK(provider IN ('agnes','minimax'));
+  END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS idx_video_provider_status ON video_generations(provider, status);
 `;
 async function seed(client) {
   const plans = [
@@ -656,21 +689,32 @@ async function callAI(tool, input, language) {
   return text;
 }
 
-// ---------- AI Video (MiniMax official API) ----------
-// Provider list price: 480P $0.025/sec, 768P $0.04/sec (MiniMax-H3-Lite).
-// App credits are server-authoritative. Cheapest existing credit value is
-// PRO 1,000 credits / 15,000 MMK = 15 MMK/credit, so launch pricing is
-// 480P = 10 credits/sec (5s = 50) and 768P = 16 credits/sec (5s = 80)
-// to avoid selling video below provider cost.
-const VIDEO_CREDITS_PER_SEC = { '480P': 10, '768P': 16 };
+// ---------- AI Video (Agnes free trial primary, MiniMax fallback) ----------
+// Agnes (agnes-video-2.5-flash) is primary when AGNES_API_KEY is set: its
+// current trial is $0/sec, 720P only, so launch pricing is one option,
+// 720P = 10 credits/sec (5s = 50 credits). MiniMax remains the fallback
+// when only MINIMAX_API_KEY is set (480P $0.025/sec, 768P $0.04/sec;
+// credits priced off the cheapest existing credit value, PRO 1,000
+// credits / 15,000 MMK = 15 MMK/credit, so video is never sold below
+// provider cost: 480P = 10 credits/sec, 768P = 16 credits/sec).
+const VIDEO_CREDITS_PER_SEC = {
+  agnes: { '720P': 10 },
+  minimax: { '480P': 10, '768P': 16 },
+};
 const VIDEO_RATIOS = ['9:16', '16:9', '1:1'];
 const VIDEO_DURATIONS = [5]; // launch MVP: 5 seconds only
-const videoConfigured = () => Boolean(ENV.minimaxKey);
+const videoProvider = () => (ENV.agnesKey ? 'agnes' : ENV.minimaxKey ? 'minimax' : null);
+const videoConfigured = () => Boolean(videoProvider());
+// When unconfigured, advertise the intended Agnes launch option; the tool
+// stays disabled (setup-required) until a provider key is set.
+const videoCreditsPerSec = () => VIDEO_CREDITS_PER_SEC[videoProvider() || 'agnes'];
+const videoResolutions = () => Object.keys(videoCreditsPerSec());
 function publicVideoJob(row) {
   if (!row) return null;
   return {
     id: row.id, prompt: row.prompt, ratio: row.ratio, duration: row.duration,
-    resolution: row.resolution, status: row.status, videoUrl: row.video_url || null,
+    resolution: row.resolution, provider: row.provider || 'minimax',
+    status: row.status, videoUrl: row.video_url || null,
     creditsUsed: row.credits_used, refunded: Boolean(row.refunded),
     error: row.error || null, createdAt: row.created_at, updatedAt: row.updated_at,
   };
@@ -680,14 +724,14 @@ function videoProviderError() {
   e.status = 502; e.code = 'VIDEO_PROVIDER_ERROR'; e.expose = true;
   return e;
 }
-async function minimaxFetch(pathname, options = {}) {
+async function videoProviderFetch(base, key, pathname, options = {}) {
   let r;
   try {
-    r = await fetch(`${ENV.minimaxBase}${pathname}`, {
+    r = await fetch(`${base}${pathname}`, {
       method: options.method || 'GET',
       headers: {
         'Content-Type': 'application/json', Accept: 'application/json',
-        Authorization: `Bearer ${ENV.minimaxKey}`,
+        Authorization: `Bearer ${key}`,
       },
       body: options.body ? JSON.stringify(options.body) : undefined,
       signal: AbortSignal.timeout(60000),
@@ -700,9 +744,11 @@ async function minimaxFetch(pathname, options = {}) {
   if (!r.ok || !data || (baseCode !== undefined && Number(baseCode) !== 0)) throw videoProviderError();
   return data;
 }
+const minimaxFetch = (pathname, options) => videoProviderFetch(ENV.minimaxBase, ENV.minimaxKey, pathname, options);
+const agnesFetch = (pathname, options) => videoProviderFetch(ENV.agnesBase, ENV.agnesKey, pathname, options);
 function extractProviderTaskId(data) {
-  const id = data?.task_id || data?.task?.id || data?.task?.task_id || data?.id
-    || data?.data?.task_id || data?.data?.task?.id || data?.data?.id;
+  const id = data?.video_id || data?.task_id || data?.task?.id || data?.task?.task_id || data?.id
+    || data?.data?.video_id || data?.data?.task_id || data?.data?.task?.id || data?.data?.id;
   return id === undefined || id === null || id === '' ? null : String(id);
 }
 function normalizeVideoStatus(raw) {
@@ -742,10 +788,14 @@ async function refundVideoJob(jobId, terminalStatus) {
   });
 }
 async function refreshVideoJob(job) {
-  if (!job || !['queued', 'running'].includes(job.status) || !job.provider_task_id || !videoConfigured()) return job;
+  if (!job || !['queued', 'running'].includes(job.status) || !job.provider_task_id) return job;
+  const provider = job.provider || 'minimax';
+  if (provider === 'agnes' ? !ENV.agnesKey : !ENV.minimaxKey) return job;
   let data;
   try {
-    data = await minimaxFetch(`/v2/query/video_generation/${encodeURIComponent(job.provider_task_id)}`);
+    data = provider === 'agnes'
+      ? await agnesFetch(`/agnesapi?video_id=${encodeURIComponent(job.provider_task_id)}&model_name=${encodeURIComponent(ENV.agnesVideoModel)}`)
+      : await minimaxFetch(`/v2/query/video_generation/${encodeURIComponent(job.provider_task_id)}`);
   } catch {
     return job; // transient provider/network error: keep polling, never refund on a query failure
   }
@@ -764,9 +814,56 @@ async function refreshVideoJob(job) {
       [videoUrl, job.id]) || one('SELECT * FROM video_generations WHERE id=$1', [job.id]);
   }
   if (status !== job.status) {
-    return one('UPDATE video_generations SET status=$1, updated_at=now() WHERE id=$2 RETURNING *', [status, job.id]) || job;
+    // Guard on still-active so a concurrent terminal refund/success is
+    // never overwritten back to queued/running.
+    return one(
+      `UPDATE video_generations SET status=$1, updated_at=now()
+       WHERE id=$2 AND status IN ('queued','running') RETURNING *`,
+      [status, job.id]) || one('SELECT * FROM video_generations WHERE id=$1', [job.id]) || job;
   }
   return job;
+}
+// Stale-job reconciliation. The Agnes free tier allows only 1 generating
+// video globally, so an abandoned job (owner closed the app and never
+// polls again) or a crash mid-create must not block everyone forever.
+// Before a new generation (and when listing the caller's jobs) we refresh
+// active jobs oldest-first, bounded, outside any reservation transaction
+// so no lock is held during provider network calls. A job still active
+// after refresh is terminally failed + refunded exactly once when it is
+// truly stuck: no provider_task_id for >10 minutes (the create call
+// times out at 60s, so this only happens on a crash/restart mid-create),
+// or older than 60 minutes regardless of provider state. Younger jobs
+// are never refunded here, and a transient provider query failure only
+// matters once a job is past those bounds.
+const VIDEO_JOB_NO_TASK_TIMEOUT_MS = 10 * 60 * 1000;
+const VIDEO_JOB_MAX_AGE_MS = 60 * 60 * 1000;
+const VIDEO_RECONCILE_LIMIT = 10;
+async function reconcileActiveVideoJobs({ userId = null, limit = VIDEO_RECONCILE_LIMIT } = {}) {
+  let rows;
+  try {
+    rows = userId === null
+      ? await query(
+          `SELECT * FROM video_generations
+           WHERE status IN ('queued','running')
+           ORDER BY created_at ASC, id ASC LIMIT $1`, [limit])
+      : await query(
+          `SELECT * FROM video_generations
+           WHERE user_id=$1 AND status IN ('queued','running')
+           ORDER BY created_at ASC, id ASC LIMIT $2`, [userId, limit]);
+  } catch { return; } // best effort: the busy/cap checks still guard below
+  for (const row of rows) {
+    let job;
+    try { job = await refreshVideoJob(row); } catch { job = row; }
+    if (!job || !['queued', 'running'].includes(job.status)) continue;
+    const ageMs = Date.now() - new Date(job.created_at).getTime();
+    if (!Number.isFinite(ageMs)) continue;
+    const stuckNoTask = !job.provider_task_id && ageMs > VIDEO_JOB_NO_TASK_TIMEOUT_MS;
+    if (stuckNoTask || ageMs > VIDEO_JOB_MAX_AGE_MS) {
+      // refundVideoJob locks the row and refunds exactly once; it also
+      // no-ops if a concurrent poll just succeeded/refunded the job.
+      try { await refundVideoJob(job.id, 'failed'); } catch { /* busy guard still applies */ }
+    }
+  }
 }
 
 // ---------- API ----------
@@ -779,7 +876,7 @@ async function api(req, res, url) {
       try {
         await pool.query('SELECT 1');
         if (!dbReady) await initDb();
-        return send(res, dbReady ? 200 : 503, dbReady ? { ok: true, videoConfigured: videoConfigured() } : { ok: false, error: 'Database schema not ready yet' });
+        return send(res, dbReady ? 200 : 503, dbReady ? { ok: true, videoConfigured: videoConfigured(), videoProvider: videoProvider() } : { ok: false, error: 'Database schema not ready yet' });
       } catch (e) {
         console.error('Health DB check failed:', e.message); return send(res, 503, { ok: false, error: 'Database unreachable' });
       }
@@ -788,7 +885,9 @@ async function api(req, res, url) {
       return send(res, 200, {
         botUsername: ENV.botUsername, devAuth: ENV.allowDevAuth,
         aiConfigured: Boolean(ENV.aiKey), telegramConfigured: Boolean(ENV.botToken),
-        videoConfigured: videoConfigured(), videoCreditsPerSec: VIDEO_CREDITS_PER_SEC, videoDailyLimit: ENV.videoDailyLimit,
+        videoConfigured: videoConfigured(), videoProvider: videoProvider(),
+        videoResolutions: videoResolutions(), videoCreditsPerSec: videoCreditsPerSec(),
+        videoDailyLimit: ENV.videoDailyLimit,
         databaseConfigured: Boolean(ENV.databaseUrl),
         paymentMethods: PAYMENT_METHODS, creator: CREATOR, appVersion: APP_VERSION,
         dailyFreeCredits: await numSetting('daily_free_credits', 5),
@@ -884,11 +983,18 @@ async function api(req, res, url) {
       const body = await readBody(req);
       const prompt = String(body.prompt || '').trim();
       if (!prompt || prompt.length > 2000) return fail(res, 400, 'Video prompt must be 1-2000 characters.');
+      const provider = videoProvider();
+      const creditsPerSec = videoCreditsPerSec();
       const ratio = String(body.ratio || '9:16');
-      const resolution = String(body.resolution || '768P');
+      const resolution = String(body.resolution || videoResolutions()[videoResolutions().length - 1]);
       const duration = Number(body.duration);
       if (!VIDEO_RATIOS.includes(ratio)) return fail(res, 400, 'ratio must be 9:16, 16:9 or 1:1');
-      if (!Object.prototype.hasOwnProperty.call(VIDEO_CREDITS_PER_SEC, resolution)) return fail(res, 400, 'resolution must be 480P or 768P');
+      // Unconfigured: accept any known resolution so the setup-required
+      // response (not a validation error) is what the user sees.
+      const knownResolutions = provider ? videoResolutions() : ['480P', '720P', '768P'];
+      if (!knownResolutions.includes(resolution)) {
+        return fail(res, 400, `resolution must be ${knownResolutions.join(' or ')}`);
+      }
       if (!VIDEO_DURATIONS.includes(duration)) return fail(res, 400, 'duration must be 5 seconds');
       const idem = String(body.idempotencyKey || crypto.randomUUID()).slice(0, 100);
       const existing = await one('SELECT * FROM video_generations WHERE user_id=$1 AND idempotency_key=$2', [user.id, idem]);
@@ -897,12 +1003,18 @@ async function api(req, res, url) {
         return send(res, 200, { job: publicVideoJob(refreshed), balance: await getBalance(user.id), duplicate: true });
       }
       if (!videoConfigured()) {
-        return fail(res, 503, 'AI Video is coming soon. Admin: set MINIMAX_API_KEY and add MiniMax balance to enable it. No credits were deducted.', 'SETUP_REQUIRED');
+        return fail(res, 503, 'AI Video is coming soon. Admin: set AGNES_API_KEY (free trial) or MINIMAX_API_KEY to enable it. No credits were deducted.', 'SETUP_REQUIRED');
       }
+      // Reconcile abandoned/stuck active jobs first (outside the
+      // reservation transaction below): a provider-completed job frees
+      // the Agnes 1-job busy guard even if its owner never polls again,
+      // and a truly stuck job is failed + refunded instead of blocking
+      // every other user indefinitely.
+      await reconcileActiveVideoJobs();
       const active = await one(
         "SELECT COUNT(*)::int c FROM video_generations WHERE user_id=$1 AND status IN ('queued','running')", [user.id]);
       if (active.c >= 3) return fail(res, 429, 'You already have 3 videos generating. Wait for one to finish.');
-      const creditsUsed = VIDEO_CREDITS_PER_SEC[resolution] * duration;
+      const creditsUsed = creditsPerSec[resolution] * duration;
       // Reserve atomically: insert job + deduct in one transaction. A
       // concurrent duplicate loses on UNIQUE(user_id,idempotency_key) and
       // rolls back, so it can never double-charge or call the provider.
@@ -916,6 +1028,19 @@ async function api(req, res, url) {
           // not count, so a provider failure never blocks the user all day.
           await query('INSERT INTO credit_balances(user_id,balance) VALUES($1,0) ON CONFLICT(user_id) DO NOTHING', [user.id], client);
           await one('SELECT balance FROM credit_balances WHERE user_id=$1 FOR UPDATE', [user.id], client);
+          if (provider === 'agnes') {
+            // Agnes free tier: only 1 video generating globally at a time.
+            // The advisory lock serializes reservations across users until
+            // commit, so two concurrent requests cannot both pass.
+            await query('SELECT pg_advisory_xact_lock($1,$2)', [20261216, 1], client);
+            const busy = await one(
+              `SELECT COUNT(*)::int c FROM video_generations
+               WHERE provider='agnes' AND status IN ('queued','running')`, [], client);
+            if (busy.c >= 1) {
+              const e = new Error('AI Video is busy generating another video right now. Please wait a minute and try again. No credits were deducted.');
+              e.code = 'VIDEO_BUSY'; e.status = 429; throw e;
+            }
+          }
           const todayCount = await one(
             `SELECT COUNT(*)::int c FROM video_generations
              WHERE user_id=$1 AND created_at::date = CURRENT_DATE
@@ -925,16 +1050,16 @@ async function api(req, res, url) {
             e.code = 'VIDEO_DAILY_LIMIT'; e.status = 429; throw e;
           }
           const job = await one(
-            `INSERT INTO video_generations(user_id,prompt,ratio,duration,resolution,status,credits_used,idempotency_key)
-             VALUES($1,$2,$3,$4,$5,'queued',$6,$7) RETURNING *`,
-            [user.id, prompt, ratio, duration, resolution, creditsUsed, idem], client);
+            `INSERT INTO video_generations(user_id,prompt,ratio,duration,resolution,provider,status,credits_used,idempotency_key)
+             VALUES($1,$2,$3,$4,$5,$6,'queued',$7,$8) RETURNING *`,
+            [user.id, prompt, ratio, duration, resolution, provider, creditsUsed, idem], client);
           const adj = await adjustCredits(client, user.id, -creditsUsed, 'video_generation',
             `AI Video ${resolution} ${duration}s`, `video:${user.id}:${idem}`);
-          await log(user.id, 'video_generation', { jobId: job.id, resolution, duration, credits: creditsUsed }, client);
+          await log(user.id, 'video_generation', { jobId: job.id, provider, resolution, duration, credits: creditsUsed }, client);
           return { job, balance: adj.balance, duplicate: false };
         });
       } catch (e) {
-        if (e.code === 'VIDEO_DAILY_LIMIT') return fail(res, 429, e.message, e.code);
+        if (e.code === 'VIDEO_DAILY_LIMIT' || e.code === 'VIDEO_BUSY') return fail(res, 429, e.message, e.code);
         if (e.code === 'INSUFFICIENT_CREDITS') {
           return fail(res, 402, 'Not enough credits for AI Video. Claim daily credits or top up in Wallet.', 'INSUFFICIENT_CREDITS');
         }
@@ -949,14 +1074,23 @@ async function api(req, res, url) {
       }
       let providerData;
       try {
-        providerData = await minimaxFetch('/v2/video_generation', {
-          method: 'POST',
-          body: {
-            model: ENV.minimaxVideoModel,
-            content: [{ type: 'text', text: prompt }],
-            resolution, duration, ratio, generate_audio: true,
-          },
-        });
+        providerData = provider === 'agnes'
+          ? await agnesFetch('/v1/videos', {
+              method: 'POST',
+              body: {
+                model: ENV.agnesVideoModel, prompt, mode: 'text',
+                seconds: String(duration), size: resolution,
+                aspect_ratio: ratio, n: 1,
+              },
+            })
+          : await minimaxFetch('/v2/video_generation', {
+              method: 'POST',
+              body: {
+                model: ENV.minimaxVideoModel,
+                content: [{ type: 'text', text: prompt }],
+                resolution, duration, ratio, generate_audio: true,
+              },
+            });
       } catch {
         const refunded = await refundVideoJob(reserved.job.id, 'failed');
         return send(res, 502, {
@@ -988,8 +1122,14 @@ async function api(req, res, url) {
     }
     if (p === '/api/video/jobs' && method === 'GET') {
       const user = await requireUser(req, res); if (!user) return;
+      // Refresh the caller's own active jobs first (bounded, oldest
+      // first) so reopening the app shows current status, including a
+      // stuck-job refund, without needing to poll each job.
+      await reconcileActiveVideoJobs({ userId: user.id });
       const rows = await query('SELECT * FROM video_generations WHERE user_id=$1 ORDER BY id DESC LIMIT 20', [user.id]);
-      return send(res, 200, { jobs: rows.map(publicVideoJob), balance: await getBalance(user.id), videoConfigured: videoConfigured() });
+      return send(res, 200, { jobs: rows.map(publicVideoJob), balance: await getBalance(user.id),
+        videoConfigured: videoConfigured(), videoProvider: videoProvider(),
+        videoResolutions: videoResolutions(), videoCreditsPerSec: videoCreditsPerSec() });
     }
     const videoJobMatch = p.match(/^\/api\/video\/jobs\/(\d+)$/);
     if (videoJobMatch && method === 'GET') {
