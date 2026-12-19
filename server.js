@@ -573,6 +573,17 @@ async function handleTelegramWebhook(req, res) {
   } catch (e) {
     // Always 200 after auth so Telegram does not hammer retries; log only.
     console.error('Telegram webhook error:', e.message);
+    // /start must never go silent: if DB/user lookup failed, still reply.
+    try {
+      const msg = update && (update.message || update.edited_message);
+      if (msg && msg.chat && /^\/(start|help|feedback)/i.test(String(msg.text || ''))) {
+        await telegramApi('sendMessage', {
+          chat_id: msg.chat.id,
+          text: '✨ MYANMAR AI HUB မှ ကြိုဆိုပါတယ် ✨\n\nအောက်က button ကို နှိပ်ပြီး စတင်လိုက်ပါ 👇\n\n✨ ' + CREATOR,
+          reply_markup: featureKeyboard(),
+        });
+      }
+    } catch {}
     return send(res, 200, { ok: true });
   }
 }
@@ -984,7 +995,17 @@ async function api(req, res, url) {
       try {
         await pool.query('SELECT 1');
         if (!dbReady) await initDb();
-        return send(res, dbReady ? 200 : 503, dbReady ? { ok: true, videoConfigured: videoConfigured(), videoProvider: videoProvider() } : { ok: false, error: 'Database schema not ready yet' });
+        let bot = { configured: Boolean(ENV.botToken), setup: lastBotSetup };
+        if (ENV.botToken) {
+          const info = await telegramApi('getWebhookInfo', {});
+          bot.webhook = info.ok ? {
+            url: info.result.url || '',
+            pending: info.result.pending_update_count,
+            lastError: info.result.last_error_message || null,
+            lastErrorAt: info.result.last_error_date ? new Date(info.result.last_error_date * 1000).toISOString() : null,
+          } : { error: String(info.description || info.status || 'unknown').slice(0, 200) };
+        }
+        return send(res, dbReady ? 200 : 503, dbReady ? { ok: true, videoConfigured: videoConfigured(), videoProvider: videoProvider(), bot } : { ok: false, error: 'Database schema not ready yet', bot });
       } catch (e) {
         console.error('Health DB check failed:', e.message); return send(res, 503, { ok: false, error: 'Database unreachable' });
       }
@@ -1674,6 +1695,7 @@ const server = http.createServer(async (req, res) => {
 // no manual BotFather steps for the owner. Fire-and-forget: a Telegram
 // outage must never block or crash startup. Idempotent, so running it
 // on every boot (incl. free-plan wake-ups) is harmless.
+let lastBotSetup = null;
 async function ensureTelegramBotSetup(fetchImpl = fetch) {
   const url = effectiveWebappUrl();
   if (!ENV.botToken || !/^https:\/\//i.test(url)) return { skipped: true };
@@ -1702,11 +1724,18 @@ async function ensureTelegramBotSetup(fetchImpl = fetch) {
   ];
   const results = {};
   for (const [method, payload] of calls) {
-    const r = await telegramApi(method, payload, fetchImpl);
+    let r = await telegramApi(method, payload, fetchImpl);
+    // Webhook is critical for /start: retry transient failures.
+    for (let attempt = 0; method === 'setWebhook' && !r.ok && attempt < 3; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
+      r = await telegramApi(method, payload, fetchImpl);
+    }
     results[method] = r.ok;
+    if (!r.ok) results[method + 'Error'] = String(r.description || r.status || 'unknown').slice(0, 200);
     if (r.ok) console.log(`Telegram ${method} ok`);
     else console.error(`Telegram ${method} failed:`, r.description || r.status);
   }
+  lastBotSetup = { at: new Date().toISOString(), results };
   return results;
 }
 const ensureTelegramMenuButton = ensureTelegramBotSetup; // backwards-compatible alias
@@ -1714,5 +1743,8 @@ if (require.main === module) {
   server.listen(ENV.port, () => console.log(`MYANMAR AI HUB running on http://localhost:${ENV.port} (devAuth=${ENV.allowDevAuth})`));
   initDb();
   ensureTelegramBotSetup();
+  // Self-heal: re-assert webhook periodically in case it was cleared or
+  // startup setup hit a transient Telegram/network failure.
+  setInterval(() => { ensureTelegramBotSetup().catch(() => {}); }, 30 * 60 * 1000).unref();
 }
 module.exports = { server, pool, initDb, verifyTelegramInitData, ensureTelegramMenuButton, ensureTelegramBotSetup };
