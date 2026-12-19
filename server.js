@@ -510,15 +510,29 @@ async function telegramApi(method, payload, fetchImpl = fetch) {
     return { ok: false, description: e.message };
   }
 }
+// Premium (custom) emoji icons — bot owner has Telegram Premium, so the
+// bot may send custom emoji in private/group chats (icon_custom_emoji_id).
+const ICON = {
+  rocket: '5348035114532122116', wallet: '5346214507960120304',
+  gift: '5345916304085790027', diamond: '5346173765900345546',
+  robot: '5348419419615834928', user: '5348085180965888383',
+  chat: '5348438721198860908', sparkles: '5346144452748553633',
+  money: '5348042428861427522', star: '5348221138155644425',
+};
+const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const tgEmoji = (id, fallback) => `<tg-emoji emoji-id="${id}">${fallback}</tg-emoji>`;
 function featureKeyboard() {
   const base = effectiveWebappUrl();
-  const btn = (text, view) => ({ text, web_app: { url: view ? `${base}/?view=${view}` : `${base}/` } });
+  const btn = (text, view, icon, style) => ({
+    text, ...(style ? { style } : {}), icon_custom_emoji_id: icon,
+    web_app: { url: view ? `${base}/?view=${view}` : `${base}/` },
+  });
   return {
     inline_keyboard: [
-      [btn('🚀 Open App / App ဖွင့်မယ်')],
-      [btn('🛠 AI Tools', 'tools'), btn('💰 Wallet / Credits', 'wallet')],
-      [btn('👑 Premium Plans', 'plans'), btn('🎁 Referral', 'referral')],
-      [btn('👤 Profile', 'profile'), btn('💬 Feedback ပေးရန်', 'feedback')],
+      [btn('Open App / App ဖွင့်မယ်', '', ICON.rocket, 'primary')],
+      [btn('AI Tools', 'tools', ICON.robot), btn('Wallet / Credits', 'wallet', ICON.wallet)],
+      [btn('Premium Plans', 'plans', ICON.diamond), btn('Referral', 'referral', ICON.gift)],
+      [btn('Profile', 'profile', ICON.user), btn('Feedback ပေးရန်', 'feedback', ICON.chat)],
     ],
   };
 }
@@ -548,30 +562,31 @@ async function handleTelegramWebhook(req, res) {
       return send(res, 200, { ok: true });
     }
     const balance = await getBalance(user.id);
-    const name = msg.from.first_name ? ` ${msg.from.first_name}` : '';
+    // HTML parse mode for <tg-emoji>; user-supplied name is escaped first.
+    const name = msg.from.first_name ? ` ${escapeHtml(msg.from.first_name)}` : '';
     const welcome = [
       `မင်္ဂလာပါ${name} 👋`,
       '',
-      '✨ MYANMAR AI HUB မှ ကြိုဆိုပါတယ် ✨',
+      `${tgEmoji(ICON.sparkles, '✨')} <b>MYANMAR AI HUB</b> မှ ကြိုဆိုပါတယ် ${tgEmoji(ICON.sparkles, '✨')}`,
       'Facebook Caption, TikTok Script, Marketing စတဲ့ AI Tool ၁၀ မျိုးကို မြန်မာ / English နှစ်မျိုးလုံးနဲ့ သုံးလို့ရပါတယ်။',
       '',
-      `🪙 သင့် Credits: ${balance}`,
-      '🎁 နေ့တိုင်း Daily Free Credits ရယူဖို့ မမေ့ပါနဲ့။',
+      `${tgEmoji(ICON.money, '🪙')} သင့် Credits: ${balance}`,
+      `${tgEmoji(ICON.gift, '🎁')} နေ့တိုင်း Daily Free Credits ရယူဖို့ မမေ့ပါနဲ့။`,
       ...(m[1].toLowerCase() === 'feedback'
-        ? ['', '💬 သုံးရတာ အဆင်ပြေမပြေ သိချင်ပါတယ် — အောက်က 💬 Feedback ပေးရန် button ကို နှိပ်ပြီး rating နဲ့ အကြံပြုချက်လေး ပေးခဲ့ပါဦး ⭐']
+        ? ['', `${tgEmoji(ICON.chat, '💬')} သုံးရတာ အဆင်ပြေမပြေ သိချင်ပါတယ် — အောက်က Feedback ပေးရန် button ကို နှိပ်ပြီး rating နဲ့ အကြံပြုချက်လေး ပေးခဲ့ပါဦး ${tgEmoji(ICON.star, '⭐')}`]
         : []),
       '',
       'အောက်က button တွေကို နှိပ်ပြီး စတင်လိုက်ပါ 👇',
       '',
-      `✨ ${CREATOR}`,
+      `${tgEmoji(ICON.sparkles, '✨')} ${escapeHtml(CREATOR)}`,
     ].join('\n');
     let sent = await telegramApi('sendMessage', {
-      chat_id: msg.chat.id, text: welcome, reply_markup: featureKeyboard(),
+      chat_id: msg.chat.id, text: welcome, parse_mode: 'HTML', reply_markup: featureKeyboard(),
     });
     for (let attempt = 0; !sent.ok && attempt < 3; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 1500 * (attempt + 1)));
       sent = await telegramApi('sendMessage', {
-        chat_id: msg.chat.id, text: welcome, reply_markup: featureKeyboard(),
+        chat_id: msg.chat.id, text: welcome, parse_mode: 'HTML', reply_markup: featureKeyboard(),
       });
     }
     if (!sent.ok) console.error('Telegram welcome message failed:', sent.description || sent.status);
@@ -585,7 +600,8 @@ async function handleTelegramWebhook(req, res) {
       if (msg && msg.chat && /^\/(start|help|feedback)/i.test(String(msg.text || ''))) {
         await telegramApi('sendMessage', {
           chat_id: msg.chat.id,
-          text: '✨ MYANMAR AI HUB မှ ကြိုဆိုပါတယ် ✨\n\nအောက်က button ကို နှိပ်ပြီး စတင်လိုက်ပါ 👇\n\n✨ ' + CREATOR,
+          text: `${tgEmoji(ICON.sparkles, '✨')} <b>MYANMAR AI HUB</b> မှ ကြိုဆိုပါတယ် ${tgEmoji(ICON.sparkles, '✨')}\n\nအောက်က button ကို နှိပ်ပြီး စတင်လိုက်ပါ 👇\n\n${tgEmoji(ICON.sparkles, '✨')} ${escapeHtml(CREATOR)}`,
+          parse_mode: 'HTML',
           reply_markup: featureKeyboard(),
         });
       }

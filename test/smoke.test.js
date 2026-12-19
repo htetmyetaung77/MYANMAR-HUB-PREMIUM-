@@ -413,6 +413,12 @@ async function main() {
     check('/start sends Burmese welcome + 7 feature buttons (incl. Feedback)',
       start1.status === 200 && welcome.text.includes('မင်္ဂလာပါ') && welcome.text.includes('MYANMAR AI HUB') && buttons.length === 7);
     check('Bot welcome has creator credit', welcome.text.includes('Creator by HTET MYET AUNG'));
+    check('Feature buttons carry premium icon_custom_emoji_id, no unicode emoji in text',
+      buttons.every(b => /^\d{16,}$/.test(b.icon_custom_emoji_id || '')
+        && !/[\u{1F000}-\u{1FAFF}\u2600-\u27BF]/u.test(b.text))
+      && buttons[0].icon_custom_emoji_id === '5348035114532122116' && buttons[0].style === 'primary');
+    check('Welcome is HTML with tg-emoji premium icons',
+      welcome.parse_mode === 'HTML' && welcome.text.includes('<tg-emoji emoji-id="5346144452748553633">'));
     check('Feature buttons are web_app deep links',
       buttons.every(b => b.web_app?.url.startsWith('https://myanmar-ai-hub.example.com'))
       && ['view=tools', 'view=wallet', 'view=plans', 'view=referral', 'view=profile', 'view=feedback']
