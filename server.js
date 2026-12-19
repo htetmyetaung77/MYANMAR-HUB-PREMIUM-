@@ -565,9 +565,15 @@ async function handleTelegramWebhook(req, res) {
       '',
       `✨ ${CREATOR}`,
     ].join('\n');
-    const sent = await telegramApi('sendMessage', {
+    let sent = await telegramApi('sendMessage', {
       chat_id: msg.chat.id, text: welcome, reply_markup: featureKeyboard(),
     });
+    for (let attempt = 0; !sent.ok && attempt < 3; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 1500 * (attempt + 1)));
+      sent = await telegramApi('sendMessage', {
+        chat_id: msg.chat.id, text: welcome, reply_markup: featureKeyboard(),
+      });
+    }
     if (!sent.ok) console.error('Telegram welcome message failed:', sent.description || sent.status);
     return send(res, 200, { ok: true });
   } catch (e) {
