@@ -199,7 +199,7 @@ test/smoke.test.js         # end-to-end tests (mock AI + embedded PostgreSQL)
    - `BOT_USERNAME` — ဥပမာ `MyanmarAIHubBot` (@ မပါဘဲ)
    - `ADMIN_TELEGRAM_IDS` — ကိုယ့် Telegram numeric ID
    - `AI_API_KEY` — AI provider key
-   - `WEBAPP_URL` — `https://myanmar-ai-hub.onrender.com` (service name ပြောင်းရင် URL လည်း လိုက်ပြောင်းပါ)
+   - `WEBAPP_URL` — `https://myanmar-ai-hub-tau.vercel.app` (service name ပြောင်းရင် URL လည်း လိုက်ပြောင်းပါ)
 5. **Apply** နှိပ်ပါ။ Deploy ပြီးရင် `https://<service-name>.onrender.com/api/health` ကို ဖွင့်ကြည့်ပါ — `{"ok":true}` ပြရပါမယ်။
 6. Bot menu button ချိတ်ပါ — local မှာ `.env` ဖြည့်ပြီး:
    ```bash
