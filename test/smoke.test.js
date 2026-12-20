@@ -174,6 +174,55 @@ async function main() {
   await new Promise(r => agnesMock.listen(0, r));
   const agnesPort = agnesMock.address().port;
 
+  // mock CLōD video API (create + poll; base URL includes /v1)
+  let clodCreateMode = 'ok';
+  let clodCapacityRemaining = 0;
+  const clodCreates = [];
+  const clodQueries = [];
+  const clodQueryCounts = {};
+  const clodMock = http.createServer((req, res) => {
+    let body = ''; req.on('data', c => body += c);
+    req.on('end', () => {
+      const payload = JSON.parse(body || '{}');
+      if (req.method === 'POST' && req.url === '/v1/videos') {
+        clodCreates.push({ payload, auth: req.headers.authorization,
+          idempotencyKey: req.headers['idempotency-key'] });
+        if (clodCreateMode === 'balance-fail') {
+          res.writeHead(402, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: { code: 'insufficient_balance',
+            message: 'mock clod insufficient balance with secret-looking detail' } }));
+        }
+        if (clodCreateMode === 'capacity-then-ok' && clodCapacityRemaining > 0) {
+          clodCapacityRemaining--;
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: { code: 'model_at_capacity',
+            message: 'model_at_capacity, please retry later' } }));
+        }
+        const videoId = `clod-ok-${clodCreates.length}`;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ id: videoId, status: 'queued' }));
+      }
+      const q = req.url.match(/^\/v1\/videos\/(.+)$/);
+      if (req.method === 'GET' && q) {
+        const videoId = decodeURIComponent(q[1]);
+        clodQueries.push({ videoId, auth: req.headers.authorization });
+        clodQueryCounts[videoId] = (clodQueryCounts[videoId] || 0) + 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        // first query (immediate post-create refresh) still in progress,
+        // later polls completed with a signed download_url
+        if (clodQueryCounts[videoId] === 1) {
+          return res.end(JSON.stringify({ id: videoId, status: 'in_progress' }));
+        }
+        return res.end(JSON.stringify({ id: videoId, status: 'completed',
+          download_url: 'https://example.com/clod-video.mp4?sig=test' }));
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not found' }));
+    });
+  });
+  await new Promise(r => clodMock.listen(0, r));
+  const clodPort = clodMock.address().port;
+
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mah-test-'));
   const port = 18765;
   const pgPort = 20000 + Math.floor(Math.random() * 20000);
@@ -222,6 +271,8 @@ async function main() {
         DATABASE_URL: databaseUrl, ALLOW_DEV_AUTH: 'false',
         WEBAPP_URL: 'https://myanmar-ai-hub.example.com',
         TELEGRAM_API_BASE_URL: `http://127.0.0.1:${tgPort}`,
+        CLOD_API_KEY: '', CLOD_API_BASE_URL: `http://127.0.0.1:${clodPort}/v1`,
+        CLOD_VIDEO_MODEL: 'clod/wan2p2-ti2v-5b', VIDEO_GLOBAL_DAILY_LIMIT: '',
         AGNES_API_KEY: '', AGNES_API_BASE_URL: `http://127.0.0.1:${agnesPort}`,
         AGNES_VIDEO_MODEL: 'agnes-video-2.5-flash',
         MINIMAX_API_KEY: '', MINIMAX_API_BASE_URL: `http://127.0.0.1:${minimaxPort}`,
@@ -1082,6 +1133,158 @@ async function main() {
       && maintAppJs.includes('AI Video is under maintenance')
       && maintAppJs.includes('Admin test mode')
       && maintAppJs.includes('videoMaintenance'));
+    // --- AI Video (CLōD mock, primary even when Agnes/MiniMax keys set) ---
+    // Maintenance off for user flows; global cap left unset-equivalent
+    // so the default 3/day (whole account, admin counts) is exercised.
+    app.kill();
+    await new Promise(r => app.on('exit', r));
+    spawnApp({ CLOD_API_KEY: 'test-clod-key', AGNES_API_KEY: 'test-agnes-key',
+      MINIMAX_API_KEY: 'test-minimax-key', VIDEO_DAILY_LIMIT: '5',
+      VIDEO_MAINTENANCE_MODE: 'false',
+      VIDEO_CREATE_RETRY_MS: '100', VIDEO_CREATE_RETRY_BUDGET_MS: '2500' });
+    let healthy5 = false;
+    for (let i = 0; i < 100; i++) {
+      try { const h = await fetch(base + '/api/health'); if (h.ok && (await h.json()).ok) { healthy5 = true; break; } } catch {}
+      await new Promise(r => setTimeout(r, 200));
+    }
+    check('Health ok after CLōD restart', healthy5);
+    const cfgClod = await call('/api/config');
+    check('CLōD primary config: 720P, 16:9 only, no audio, global cap default 3 (no keys leaked)',
+      cfgClod.data.videoConfigured === true
+      && cfgClod.data.videoProvider === 'clod'
+      && JSON.stringify(cfgClod.data.videoResolutions) === JSON.stringify(['720P'])
+      && cfgClod.data.videoCreditsPerSec['720P'] === 10
+      && JSON.stringify(cfgClod.data.videoRatios) === JSON.stringify(['16:9'])
+      && cfgClod.data.videoHasAudio === false
+      && cfgClod.data.videoGlobalDailyLimit === 3
+      && cfgClod.data.videoMaintenance === false
+      && !JSON.stringify(cfgClod.data).includes('test-clod-key')
+      && !JSON.stringify(cfgClod.data).includes('test-agnes-key'));
+
+    const clodUser = await call('/api/auth/telegram', { method: 'POST', body: { initData: makeInitData({ id: 555555, first_name: 'ClodUser' }) } });
+    const tcl = clodUser.data.token;
+    const allUsersClod = await call('/api/admin/users', { token: ta });
+    const clodRow = allUsersClod.data.users.find(u => String(u.telegram_id) === '555555');
+    const clodGrant = await call(`/api/admin/users/${clodRow.id}/credits`, { method: 'POST', token: ta, body: { amount: 500 } });
+    check('CLōD test user granted credits (510)', clodGrant.status === 200 && clodGrant.data.balance === 510,
+      `(balance=${clodGrant.data.balance})`);
+
+    const clodBadRatio = await call('/api/video/generate', { method: 'POST', token: tcl,
+      body: { prompt: 'tea shop', ratio: '9:16', duration: 5, resolution: '720P', idempotencyKey: 'clod-bad-ratio' } });
+    check('CLōD rejects 9:16 (16:9 only), no deduction/provider call',
+      clodBadRatio.status === 400 && clodCreates.length === 0);
+
+    // 402 insufficient balance: non-retryable, fail fast + refund once,
+    // and it must not consume the global daily quota (no provider task).
+    clodCreateMode = 'balance-fail';
+    const clodBalanceFail = await call('/api/video/generate', { method: 'POST', token: tcl,
+      body: { prompt: 'balance will fail', ratio: '16:9', duration: 5, resolution: '720P', idempotencyKey: 'clod-balance-fail' } });
+    clodCreateMode = 'ok';
+    check('CLōD 402 fails fast, refunds 50 credits, no raw error leaked',
+      clodBalanceFail.status === 502 && clodBalanceFail.data.balance === 510
+      && clodBalanceFail.data.job.status === 'failed' && clodBalanceFail.data.job.refunded === true
+      && clodBalanceFail.data.job.provider === 'clod'
+      && !JSON.stringify(clodBalanceFail.data).includes('secret-looking'),
+      `(status=${clodBalanceFail.status} balance=${clodBalanceFail.data.balance})`);
+
+    // 503 model_at_capacity twice, then success via auto-retry.
+    clodCreateMode = 'capacity-then-ok'; clodCapacityRemaining = 2;
+    const clodCreatesBeforeCapacity = clodCreates.length;
+    const agnesCreatesBeforeClod = agnesCreates.length;
+    const clodQueued = await call('/api/video/generate', { method: 'POST', token: tcl,
+      body: { prompt: 'Yangon tea shop at sunset', ratio: '16:9', duration: 5, resolution: '720P', idempotencyKey: 'clod-capacity-retry' } });
+    check('CLōD 503 model_at_capacity returns queued job, single 50 charge, Agnes untouched',
+      clodQueued.status === 201 && clodQueued.data.job.status === 'queued'
+      && clodQueued.data.job.creditsUsed === 50 && clodQueued.data.balance === 460
+      && clodQueued.data.job.provider === 'clod' && clodQueued.data.job.ratio === '16:9'
+      && agnesCreates.length === agnesCreatesBeforeClod,
+      `(status=${clodQueued.status} job=${clodQueued.data.job?.status} balance=${clodQueued.data.balance})`);
+    check('CLōD create payload contract (model/prompt/seconds/resolution, bearer, idempotency-key)',
+      clodCreates.length === clodCreatesBeforeCapacity + 1
+      && clodCreates[clodCreatesBeforeCapacity].auth === 'Bearer test-clod-key'
+      && clodCreates[clodCreatesBeforeCapacity].payload.model === 'clod/wan2p2-ti2v-5b'
+      && clodCreates[clodCreatesBeforeCapacity].payload.prompt === 'Yangon tea shop at sunset'
+      && clodCreates[clodCreatesBeforeCapacity].payload.seconds === 5
+      && clodCreates[clodCreatesBeforeCapacity].payload.resolution === '720p'
+      && String(clodCreates[clodCreatesBeforeCapacity].idempotencyKey).startsWith('video-job-'));
+    let clodQueuedPoll = null;
+    for (let i = 0; i < 50; i++) {
+      await new Promise(r => setTimeout(r, 200));
+      clodQueuedPoll = await call(`/api/video/jobs/${clodQueued.data.job.id}`, { token: tcl });
+      if (['succeeded', 'failed', 'cancelled'].includes(clodQueuedPoll.data.job.status)) break;
+    }
+    clodCreateMode = 'ok';
+    check('CLōD capacity retries succeed: completed download_url stored, 3 attempts, balance stays 460',
+      clodQueuedPoll.data.job.status === 'succeeded'
+      && clodQueuedPoll.data.job.videoUrl === 'https://example.com/clod-video.mp4?sig=test'
+      && clodQueuedPoll.data.balance === 460
+      && clodCreates.length === clodCreatesBeforeCapacity + 3
+      && clodQueries.length >= 1 && clodQueries[0].auth === 'Bearer test-clod-key',
+      `(job=${clodQueuedPoll.data.job.status} balance=${clodQueuedPoll.data.balance} creates=${clodCreates.length - clodCreatesBeforeCapacity})`);
+
+    // Global cap: 1 used above. Admin test job counts too (2), one more
+    // user job reaches 3, then everyone is rejected before deduction.
+    const clodAdmin = await call('/api/video/generate', { method: 'POST', token: ta,
+      body: { prompt: 'admin clod test scene', ratio: '16:9', duration: 5, resolution: '720P', idempotencyKey: 'clod-admin-1' } });
+    const clodAdminPoll = clodAdmin.data.job?.id
+      ? await call(`/api/video/jobs/${clodAdmin.data.job.id}`, { token: ta }) : null;
+    check('CLōD admin job free and completes (counts toward global cap)',
+      clodAdmin.status === 201 && clodAdmin.data.job.creditsUsed === 0 && clodAdmin.data.balance === 10
+      && clodAdminPoll.data.job.status === 'succeeded',
+      `(status=${clodAdmin.status} balance=${clodAdmin.data.balance} job=${clodAdminPoll?.data.job?.status})`);
+    const clodThird = await call('/api/video/generate', { method: 'POST', token: tcl,
+      body: { prompt: 'third clod video today', ratio: '16:9', duration: 5, resolution: '720P', idempotencyKey: 'clod-third' } });
+    const clodThirdPoll = clodThird.data.job?.id
+      ? await call(`/api/video/jobs/${clodThird.data.job.id}`, { token: tcl }) : null;
+    check('CLōD third global job succeeds (-50, 460 -> 410)',
+      clodThird.status === 201 && clodThird.data.balance === 410
+      && clodThirdPoll.data.job.status === 'succeeded',
+      `(status=${clodThird.status} balance=${clodThird.data.balance})`);
+    const clodCreatesBeforeCap = clodCreates.length;
+    const clodCapped = await call('/api/video/generate', { method: 'POST', token: tcl,
+      body: { prompt: 'fourth clod video today', ratio: '16:9', duration: 5, resolution: '720P', idempotencyKey: 'clod-capped' } });
+    const meClodCapped = await call('/api/me', { token: tcl });
+    check('CLōD global cap -> 429 VIDEO_GLOBAL_DAILY_LIMIT, no deduction/provider call',
+      clodCapped.status === 429 && clodCapped.data.code === 'VIDEO_GLOBAL_DAILY_LIMIT'
+      && meClodCapped.data.user.balance === 410
+      && clodCreates.length === clodCreatesBeforeCap,
+      `(status=${clodCapped.status} code=${clodCapped.data.code} balance=${meClodCapped.data.user.balance})`);
+    const clodAdminCapped = await call('/api/video/generate', { method: 'POST', token: ta,
+      body: { prompt: 'admin over global cap', ratio: '16:9', duration: 5, resolution: '720P', idempotencyKey: 'clod-admin-capped' } });
+    check('CLōD global cap also blocks admin (quota is account-wide), no provider call',
+      clodAdminCapped.status === 429 && clodAdminCapped.data.code === 'VIDEO_GLOBAL_DAILY_LIMIT'
+      && clodCreates.length === clodCreatesBeforeCap);
+    const clodAppJs = await (await fetch(base + '/app.js')).text();
+    check('CLōD UI honesty markers in app.js (no-audio sub, 16:9 note, config ratios)',
+      clodAppJs.includes('videoSubNoAudio') && clodAppJs.includes('အသံမပါပါ')
+      && clodAppJs.includes('16:9 (1280×704)') && clodAppJs.includes('videoRatios')
+      && clodAppJs.includes('videoHasAudio'));
+
+    // Maintenance (default ON) still blocks non-admins with CLōD primary.
+    app.kill();
+    await new Promise(r => app.on('exit', r));
+    spawnApp({ CLOD_API_KEY: 'test-clod-key', AGNES_API_KEY: 'test-agnes-key',
+      VIDEO_DAILY_LIMIT: '5', VIDEO_CREATE_RETRY_MS: '100', VIDEO_CREATE_RETRY_BUDGET_MS: '2500' });
+    let healthy6 = false;
+    for (let i = 0; i < 100; i++) {
+      try { const h = await fetch(base + '/api/health'); if (h.ok && (await h.json()).ok) { healthy6 = true; break; } } catch {}
+      await new Promise(r => setTimeout(r, 200));
+    }
+    check('Health ok after CLōD maintenance restart', healthy6);
+    const cfgClodMaint = await call('/api/config');
+    check('CLōD maintenance config: maintenance true, provider clod, 16:9 only',
+      cfgClodMaint.data.videoMaintenance === true && cfgClodMaint.data.videoProvider === 'clod'
+      && JSON.stringify(cfgClodMaint.data.videoRatios) === JSON.stringify(['16:9'])
+      && cfgClodMaint.data.videoHasAudio === false);
+    const clodCreatesBeforeMaint = clodCreates.length;
+    const clodMaintBlocked = await call('/api/video/generate', { method: 'POST', token: tcl,
+      body: { prompt: 'maintenance blocked clod scene', ratio: '16:9', duration: 5, resolution: '720P', idempotencyKey: 'clod-maintenance-1' } });
+    const meClodMaint = await call('/api/me', { token: tcl });
+    check('Maintenance blocks non-admin CLōD generate: 503, no deduction, no provider call',
+      clodMaintBlocked.status === 503 && clodMaintBlocked.data.code === 'VIDEO_MAINTENANCE'
+      && meClodMaint.data.user.balance === 410
+      && clodCreates.length === clodCreatesBeforeMaint,
+      `(status=${clodMaintBlocked.status} balance=${meClodMaint.data.user.balance})`);
   } finally {
     if (app) app.kill();
     if (pgProc) pgProc.kill('SIGTERM');
@@ -1089,6 +1292,7 @@ async function main() {
     tgMock.close();
     minimaxMock.close();
     agnesMock.close();
+    clodMock.close();
     await new Promise(r => setTimeout(r, 1500));
     fs.rmSync(tmp, { recursive: true, force: true });
   }

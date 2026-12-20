@@ -25,6 +25,12 @@ services:
         value: https://api.cohere.ai/compatibility/v1
       - key: AI_MODEL
         value: command-a-03-2025
+      - key: CLOD_API_BASE_URL
+        value: https://api.clod.io/v1
+      - key: CLOD_VIDEO_MODEL
+        value: clod/wan2p2-ti2v-5b
+      - key: VIDEO_GLOBAL_DAILY_LIMIT
+        value: "3"
       - key: AGNES_API_BASE_URL
         value: https://apihub.agnes-ai.com
       - key: AGNES_VIDEO_MODEL
@@ -48,7 +54,10 @@ services:
         sync: false
       - key: AI_API_KEY
         sync: false
-      # Agnes AI Video key (free trial, primary provider; server env only).
+      # CLōD AI Video key (free tier, primary provider; server env only).
+      - key: CLOD_API_KEY
+        sync: false
+      # Agnes AI Video key (free trial, fallback provider; server env only).
       - key: AGNES_API_KEY
         sync: false
       # MiniMax AI Video key (optional fallback; needs account balance).
