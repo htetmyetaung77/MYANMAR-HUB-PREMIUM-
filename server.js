@@ -571,6 +571,7 @@ function featureKeyboard() {
       [btn('AI Tools', 'tools', ICON.robot), btn('Wallet / Credits', 'wallet', ICON.wallet)],
       [btn('Premium Plans', 'plans', ICON.diamond), btn('Referral', 'referral', ICON.gift)],
       [btn('Profile', 'profile', ICON.user), btn('Feedback ပေးရန်', 'feedback', ICON.chat)],
+      [{ text: 'Contact Admin', icon_custom_emoji_id: ICON.star, url: 'https://t.me/player00h' }],
     ],
   };
 }
