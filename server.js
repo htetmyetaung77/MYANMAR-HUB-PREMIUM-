@@ -29,6 +29,9 @@ const ENV = {
   aiKey: process.env.AI_API_KEY || '',
   aiBase: (process.env.AI_API_BASE_URL || 'https://api.cohere.ai/compatibility/v1').replace(/\/$/, ''),
   aiModel: process.env.AI_MODEL || 'command-a-03-2025',
+  clodKey: process.env.CLOD_API_KEY || '',
+  clodBase: (process.env.CLOD_API_BASE_URL || 'https://api.clod.io/v1').replace(/\/$/, ''),
+  clodVideoModel: process.env.CLOD_VIDEO_MODEL || 'clod/wan2p2-ti2v-5b',
   agnesKey: process.env.AGNES_API_KEY || '',
   agnesBase: (process.env.AGNES_API_BASE_URL || 'https://apihub.agnes-ai.com').replace(/\/$/, ''),
   agnesVideoModel: process.env.AGNES_VIDEO_MODEL || 'agnes-video-2.5-flash',
@@ -36,6 +39,10 @@ const ENV = {
   minimaxBase: (process.env.MINIMAX_API_BASE_URL || 'https://api.minimax.io').replace(/\/$/, ''),
   minimaxVideoModel: process.env.MINIMAX_VIDEO_MODEL || 'MiniMax-H3-Lite',
   videoDailyLimit: (() => { const n = Math.trunc(Number(process.env.VIDEO_DAILY_LIMIT)); return Number.isFinite(n) && n >= 0 && process.env.VIDEO_DAILY_LIMIT !== undefined ? n : 5; })(),
+  // CLōD free tier allows only 3 videos/day for the whole account, so
+  // when CLōD is the provider a global (all-users) daily cap applies.
+  // Default 3; VIDEO_GLOBAL_DAILY_LIMIT=0 means unlimited.
+  videoGlobalDailyLimit: (() => { const raw = process.env.VIDEO_GLOBAL_DAILY_LIMIT; if (raw === undefined || String(raw).trim() === '') return 3; const n = Math.trunc(Number(raw)); return Number.isFinite(n) && n >= 0 ? n : 3; })(),
   // Provider create retry (queue-full/transient): first retry delay and
   // total budget. Defaults: ~25s backoff for up to ~5 minutes.
   videoCreateRetryMs: (() => { const n = Math.trunc(Number(process.env.VIDEO_CREATE_RETRY_MS)); return Number.isFinite(n) && n > 0 ? n : 25000; })(),
@@ -47,6 +54,12 @@ const ENV = {
   // any credit deduction.
   videoMaintenance: !['false', '0', 'off', 'no'].includes(
     String(process.env.VIDEO_MAINTENANCE_MODE || '').trim().toLowerCase()),
+  // Whole-app maintenance override (e.g. host migration): forced ON only
+  // by MAINTENANCE_MODE=on/true/1/yes. Unset/off = normal behavior.
+  // Non-admin generation/payments are blocked before any credit charge;
+  // admins bypass so the owner can test. Health/config stay up.
+  maintenance: ['on', 'true', '1', 'yes'].includes(
+    String(process.env.MAINTENANCE_MODE || '').trim().toLowerCase()),
   databaseUrl: process.env.DATABASE_URL || '',
   allowDevAuth: process.env.ALLOW_DEV_AUTH === 'true',
   webappUrl: process.env.WEBAPP_URL || '',
@@ -231,7 +244,7 @@ CREATE TABLE IF NOT EXISTS video_generations(
   ratio TEXT NOT NULL CHECK(ratio IN ('9:16','16:9','1:1')),
   duration INTEGER NOT NULL CHECK(duration = 5),
   resolution TEXT NOT NULL CHECK(resolution IN ('480P','720P','768P')),
-  provider TEXT NOT NULL DEFAULT 'minimax' CHECK(provider IN ('agnes','minimax')),
+  provider TEXT NOT NULL DEFAULT 'minimax' CHECK(provider IN ('clod','agnes','minimax')),
   status TEXT NOT NULL DEFAULT 'queued'
     CHECK(status IN ('queued','running','succeeded','failed','cancelled')),
   provider_task_id TEXT,
@@ -245,6 +258,15 @@ CREATE TABLE IF NOT EXISTS video_generations(
   UNIQUE(user_id, idempotency_key));
 CREATE INDEX IF NOT EXISTS idx_video_user ON video_generations(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_video_status ON video_generations(user_id, status, created_at DESC);
+-- Existing databases were created before CLōD: widen the provider check.
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='video_generations_provider_check'
+             AND pg_get_constraintdef(oid) NOT LIKE '%clod%') THEN
+    ALTER TABLE video_generations DROP CONSTRAINT video_generations_provider_check;
+    ALTER TABLE video_generations ADD CONSTRAINT video_generations_provider_check
+      CHECK(provider IN ('clod','agnes','minimax'));
+  END IF;
+END $$;
 -- Additive migration for databases created before Agnes support: existing
 -- rows keep provider='minimax'; the resolution check is widened to 720P.
 -- Idempotent: safe to run on every startup.
@@ -474,6 +496,14 @@ async function upsertUserTx(tg, startParam) {
   });
 }
 const isAdmin = user => ENV.adminIds.has(String(user.telegram_id));
+const MAINTENANCE_MESSAGE = '🛠 App ကို ပြင်ဆင်နေပါသည် (Maintenance)။ ခဏစောင့်ပြီး ပြန်လာခဲ့ပါ။ Credits လုံးဝ မဖြတ်ပါ။ (The app is under maintenance. Please come back shortly. No credits were deducted.)';
+// Returns true (and replies 503) when whole-app maintenance blocks this
+// non-admin user. Call right after requireUser, before any credit charge.
+function maintenanceBlock(res, user) {
+  if (!ENV.maintenance || isAdmin(user)) return false;
+  fail(res, 503, MAINTENANCE_MESSAGE, 'MAINTENANCE');
+  return true;
+}
 async function publicUser(user) {
   const profile = await one('SELECT language FROM user_profiles WHERE user_id=$1', [user.id]);
   const plan = await currentPlan(user.id);
@@ -487,7 +517,15 @@ async function publicUser(user) {
 }
 
 // ---------- Telegram bot (webhook /start buttons, broadcast) ----------
-const effectiveWebappUrl = () => (ENV.webappUrl || process.env.RENDER_EXTERNAL_URL || '').replace(/\/$/, '');
+// Public base URL: explicit WEBAPP_URL wins; Render injects
+// RENDER_EXTERNAL_URL; Vercel injects VERCEL_PROJECT_PRODUCTION_URL
+// (stable production domain) and VERCEL_URL (per-deployment domain).
+const effectiveWebappUrl = () => {
+  const raw = ENV.webappUrl || process.env.RENDER_EXTERNAL_URL
+    || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : '')
+    || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '');
+  return raw.replace(/\/$/, '');
+};
 // Webhook secret: explicit env wins; otherwise derive deterministically
 // from BOT_TOKEN so no extra setup is needed. Never logged or returned.
 function webhookSecret() {
@@ -561,6 +599,10 @@ async function handleTelegramWebhook(req, res) {
       await telegramApi('sendMessage', { chat_id: msg.chat.id, text: '🚫 သင့် account ကို ပိတ်ထားပါတယ်။ Admin ကို ဆက်သွယ်ပါ။' });
       return send(res, 200, { ok: true });
     }
+    if (ENV.maintenance && !isAdmin(user)) {
+      await telegramApi('sendMessage', { chat_id: msg.chat.id, text: MAINTENANCE_MESSAGE });
+      return send(res, 200, { ok: true });
+    }
     const balance = await getBalance(user.id);
     // HTML parse mode for <tg-emoji>; user-supplied name is escaped first.
     const name = msg.from.first_name ? ` ${escapeHtml(msg.from.first_name)}` : '';
@@ -598,12 +640,16 @@ async function handleTelegramWebhook(req, res) {
     try {
       const msg = update && (update.message || update.edited_message);
       if (msg && msg.chat && /^\/(start|help|feedback)/i.test(String(msg.text || ''))) {
-        await telegramApi('sendMessage', {
-          chat_id: msg.chat.id,
-          text: `${tgEmoji(ICON.sparkles, '✨')} <b>MYANMAR AI HUB</b> မှ ကြိုဆိုပါတယ် ${tgEmoji(ICON.sparkles, '✨')}\n\nအောက်က button ကို နှိပ်ပြီး စတင်လိုက်ပါ 👇\n\n${tgEmoji(ICON.sparkles, '✨')} ${escapeHtml(CREATOR)}`,
-          parse_mode: 'HTML',
-          reply_markup: featureKeyboard(),
-        });
+        if (ENV.maintenance && !ENV.adminIds.has(String(msg.from?.id))) {
+          await telegramApi('sendMessage', { chat_id: msg.chat.id, text: MAINTENANCE_MESSAGE });
+        } else {
+          await telegramApi('sendMessage', {
+            chat_id: msg.chat.id,
+            text: `${tgEmoji(ICON.sparkles, '✨')} <b>MYANMAR AI HUB</b> မှ ကြိုဆိုပါတယ် ${tgEmoji(ICON.sparkles, '✨')}\n\nအောက်က button ကို နှိပ်ပြီး စတင်လိုက်ပါ 👇\n\n${tgEmoji(ICON.sparkles, '✨')} ${escapeHtml(CREATOR)}`,
+            parse_mode: 'HTML',
+            reply_markup: featureKeyboard(),
+          });
+        }
       }
     } catch {}
     return send(res, 200, { ok: true });
@@ -717,7 +763,7 @@ async function callAI(tool, input, language) {
         { role: 'user', content: `${tool.prompt}\n\nUser input:\n${input}` },
       ],
     }),
-      signal: AbortSignal.timeout(60000),
+      signal: AbortSignal.timeout(process.env.VERCEL ? 50000 : 60000),
     });
   } catch {
     const e = new Error('AI provider is unreachable right now. No credits were deducted. Please try again in a moment.');
@@ -738,21 +784,30 @@ async function callAI(tool, input, language) {
   return text;
 }
 
-// ---------- AI Video (Agnes free trial primary, MiniMax fallback) ----------
-// Agnes (agnes-video-2.5-flash) is primary when AGNES_API_KEY is set: its
-// current trial is $0/sec, 720P only, so launch pricing is one option,
-// 720P = 10 credits/sec (5s = 50 credits). MiniMax remains the fallback
+// ---------- AI Video (CLōD free primary, Agnes, MiniMax fallback) ----------
+// CLōD (clod/wan2p2-ti2v-5b) is primary when CLOD_API_KEY is set: free
+// tier (no card) but only 3 videos/day for the whole account, 16:9 only
+// (1280x704, i.e. 720P class), no audio. Agnes (agnes-video-2.5-flash)
+// is next when AGNES_API_KEY is set: $0/sec trial, 720P only, but its
+// free queue often returns 503 queue-full. MiniMax is the last fallback
 // when only MINIMAX_API_KEY is set (480P $0.025/sec, 768P $0.04/sec;
 // credits priced off the cheapest existing credit value, PRO 1,000
 // credits / 15,000 MMK = 15 MMK/credit, so video is never sold below
 // provider cost: 480P = 10 credits/sec, 768P = 16 credits/sec).
+// CLōD/Agnes launch pricing is one option: 720P = 10 credits/sec
+// (5s = 50 credits).
 const VIDEO_CREDITS_PER_SEC = {
+  clod: { '720P': 10 },
   agnes: { '720P': 10 },
   minimax: { '480P': 10, '768P': 16 },
 };
 const VIDEO_RATIOS = ['9:16', '16:9', '1:1'];
 const VIDEO_DURATIONS = [5]; // launch MVP: 5 seconds only
-const videoProvider = () => (ENV.agnesKey ? 'agnes' : ENV.minimaxKey ? 'minimax' : null);
+const videoProvider = () => (ENV.clodKey ? 'clod' : ENV.agnesKey ? 'agnes' : ENV.minimaxKey ? 'minimax' : null);
+// CLōD's free Wan2.2 model is 16:9 only; other providers keep all ratios.
+const videoRatios = () => (videoProvider() === 'clod' ? ['16:9'] : VIDEO_RATIOS);
+// CLōD free model has no audio; never promise sound for it in config/UI.
+const videoHasAudio = () => videoProvider() !== 'clod';
 const videoConfigured = () => Boolean(videoProvider());
 // When unconfigured, advertise the intended Agnes launch option; the tool
 // stays disabled (setup-required) until a provider key is set.
@@ -780,7 +835,7 @@ function videoProviderError(providerStatus = null, detail = '', retryable = fals
 }
 const isRetryableProviderFailure = (status, detail) =>
   status === 429 || (typeof status === 'number' && status >= 500)
-  || /queue is full|rate.?limit|too many requests|try again later/i.test(String(detail || ''));
+  || /queue is full|model_at_capacity|at capacity|rate.?limit|too many requests|try again later/i.test(String(detail || ''));
 async function videoProviderFetch(provider, base, key, pathname, options = {}) {
   let r;
   try {
@@ -789,9 +844,10 @@ async function videoProviderFetch(provider, base, key, pathname, options = {}) {
       headers: {
         'Content-Type': 'application/json', Accept: 'application/json',
         Authorization: `Bearer ${key}`,
+        ...(options.headers || {}),
       },
       body: options.body ? JSON.stringify(options.body) : undefined,
-      signal: AbortSignal.timeout(60000),
+      signal: AbortSignal.timeout(process.env.VERCEL ? 50000 : 60000),
     });
   } catch (e) {
     // Safe diagnostics only: never log the key, prompt, or request body.
@@ -803,7 +859,8 @@ async function videoProviderFetch(provider, base, key, pathname, options = {}) {
   try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
   const baseCode = data?.base_resp?.status_code;
   if (!r.ok || !data || (baseCode !== undefined && Number(baseCode) !== 0)) {
-    const detail = data?.error?.message || data?.error?.code || data?.message || data?.code
+    const detail = (typeof data?.error === 'string' ? data.error : null)
+      || data?.error?.message || data?.error?.code || data?.message || data?.code
       || data?.base_resp?.status_msg || (data ? 'unexpected response shape' : 'non-JSON response');
     console.error(`[video] ${provider} ${options.method || 'GET'} ${pathname.split('?')[0]} HTTP ${r.status}: ${String(detail).replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 300)}`);
     throw videoProviderError(r.status, detail, isRetryableProviderFailure(r.status, detail));
@@ -812,6 +869,7 @@ async function videoProviderFetch(provider, base, key, pathname, options = {}) {
 }
 const minimaxFetch = (pathname, options) => videoProviderFetch('minimax', ENV.minimaxBase, ENV.minimaxKey, pathname, options);
 const agnesFetch = (pathname, options) => videoProviderFetch('agnes', ENV.agnesBase, ENV.agnesKey, pathname, options);
+const clodFetch = (pathname, options) => videoProviderFetch('clod', ENV.clodBase, ENV.clodKey, pathname, options);
 function extractProviderTaskId(data) {
   const id = data?.video_id || data?.task_id || data?.task?.id || data?.task?.task_id || data?.id
     || data?.data?.video_id || data?.data?.task_id || data?.data?.task?.id || data?.data?.id;
@@ -828,8 +886,8 @@ function normalizeVideoStatus(raw) {
 function extractVideoUrl(data) {
   const candidates = [
     data?.task?.content?.url, data?.content?.url, data?.task?.video_url,
-    data?.video_url, data?.data?.task?.content?.url, data?.data?.content?.url,
-    data?.data?.video_url, data?.url,
+    data?.video_url, data?.download_url, data?.data?.task?.content?.url, data?.data?.content?.url,
+    data?.data?.video_url, data?.data?.download_url, data?.url,
   ];
   const url = candidates.find(u => typeof u === 'string' && /^https?:\/\//i.test(u));
   return url || null;
@@ -856,12 +914,14 @@ async function refundVideoJob(jobId, terminalStatus) {
 async function refreshVideoJob(job) {
   if (!job || !['queued', 'running'].includes(job.status) || !job.provider_task_id) return job;
   const provider = job.provider || 'minimax';
-  if (provider === 'agnes' ? !ENV.agnesKey : !ENV.minimaxKey) return job;
+  if (provider === 'clod' ? !ENV.clodKey : provider === 'agnes' ? !ENV.agnesKey : !ENV.minimaxKey) return job;
   let data;
   try {
-    data = provider === 'agnes'
-      ? await agnesFetch(`/agnesapi?video_id=${encodeURIComponent(job.provider_task_id)}&model_name=${encodeURIComponent(ENV.agnesVideoModel)}`)
-      : await minimaxFetch(`/v2/query/video_generation/${encodeURIComponent(job.provider_task_id)}`);
+    data = provider === 'clod'
+      ? await clodFetch(`/videos/${encodeURIComponent(job.provider_task_id)}`)
+      : provider === 'agnes'
+        ? await agnesFetch(`/agnesapi?video_id=${encodeURIComponent(job.provider_task_id)}&model_name=${encodeURIComponent(ENV.agnesVideoModel)}`)
+        : await minimaxFetch(`/v2/query/video_generation/${encodeURIComponent(job.provider_task_id)}`);
   } catch {
     return job; // transient provider/network error: keep polling, never refund on a query failure
   }
@@ -872,6 +932,8 @@ async function refreshVideoJob(job) {
     return r ? r.job : job;
   }
   if (status === 'succeeded') {
+    // CLōD completed jobs carry a signed download_url that expires in
+    // ~24h; it is stored as-is, so old CLōD videos may stop playing.
     const videoUrl = extractVideoUrl(data);
     if (!videoUrl) return job; // success without a URL yet: stay pollable
     return one(
@@ -900,7 +962,18 @@ async function refreshVideoJob(job) {
 const videoCreateRetries = new Set();
 const sleepMs = ms => new Promise(r => setTimeout(r, ms));
 async function createProviderVideoTask(job) {
-  const providerData = (job.provider || 'minimax') === 'agnes'
+  const providerData = (job.provider || 'minimax') === 'clod'
+    ? await clodFetch('/videos', {
+        method: 'POST',
+        // Idempotency-Key derived from our job id: create retries after
+        // a queue-full/capacity error cannot create duplicate CLōD jobs.
+        headers: { 'Idempotency-Key': `video-job-${job.id}` },
+        body: {
+          model: ENV.clodVideoModel, prompt: job.prompt,
+          seconds: job.duration, resolution: '720p',
+        },
+      })
+    : (job.provider || 'minimax') === 'agnes'
     ? await agnesFetch('/v1/videos', {
         method: 'POST',
         body: {
@@ -1013,7 +1086,7 @@ async function api(req, res, url) {
   const method = req.method;
   try {
     if (p === '/api/health' && method === 'GET') {
-      if (!pool) return send(res, 503, { ok: false, error: 'DATABASE_URL not configured. Set it to an external Postgres (e.g. free Neon) connection string.' });
+      if (!pool) return send(res, 503, { ok: false, maintenance: ENV.maintenance, error: 'DATABASE_URL not configured. Set it to an external Postgres (e.g. free Neon) connection string.' });
       try {
         await pool.query('SELECT 1');
         if (!dbReady) await initDb();
@@ -1027,7 +1100,7 @@ async function api(req, res, url) {
             lastErrorAt: info.result.last_error_date ? new Date(info.result.last_error_date * 1000).toISOString() : null,
           } : { error: String(info.description || info.status || 'unknown').slice(0, 200) };
         }
-        return send(res, dbReady ? 200 : 503, dbReady ? { ok: true, videoConfigured: videoConfigured(), videoProvider: videoProvider(), bot } : { ok: false, error: 'Database schema not ready yet', bot });
+        return send(res, dbReady ? 200 : 503, dbReady ? { ok: true, maintenance: ENV.maintenance, videoConfigured: videoConfigured(), videoProvider: videoProvider(), bot } : { ok: false, maintenance: ENV.maintenance, error: 'Database schema not ready yet', bot });
       } catch (e) {
         console.error('Health DB check failed:', e.message); return send(res, 503, { ok: false, error: 'Database unreachable' });
       }
@@ -1038,8 +1111,11 @@ async function api(req, res, url) {
         aiConfigured: Boolean(ENV.aiKey), telegramConfigured: Boolean(ENV.botToken),
         videoConfigured: videoConfigured(), videoProvider: videoProvider(),
         videoMaintenance: ENV.videoMaintenance,
+        maintenance: ENV.maintenance, maintenanceMessage: MAINTENANCE_MESSAGE,
         videoResolutions: videoResolutions(), videoCreditsPerSec: videoCreditsPerSec(),
+        videoRatios: videoRatios(), videoHasAudio: videoHasAudio(),
         videoDailyLimit: ENV.videoDailyLimit,
+        videoGlobalDailyLimit: ENV.videoGlobalDailyLimit,
         audioEnhanceCost: AUDIO_ENHANCE_COST,
         databaseConfigured: Boolean(ENV.databaseUrl),
         paymentMethods: PAYMENT_METHODS, creator: CREATOR, appVersion: APP_VERSION,
@@ -1088,6 +1164,7 @@ async function api(req, res, url) {
     }
     if (p === '/api/ai/generate' && method === 'POST') {
       const user = await requireUser(req, res); if (!user) return;
+      if (maintenanceBlock(res, user)) return; // whole-app maintenance: before any credit charge/payment
       if (!rateLimit('gen:' + user.id, 20, 60000)) return fail(res, 429, 'Too many generations. Wait a minute.');
       const body = await readBody(req);
       const tool = (await getTools()).find(t => t.id === body.toolId && t.enabled);
@@ -1139,6 +1216,7 @@ async function api(req, res, url) {
     // idempotency key (refund once, within 10 minutes, max 3/day).
     if (p === '/api/audio/enhance' && method === 'POST') {
       const user = await requireUser(req, res); if (!user) return;
+      if (maintenanceBlock(res, user)) return; // whole-app maintenance: before any credit charge/payment
       if (!rateLimit('audio:' + user.id, 20, 60000)) return fail(res, 429, 'Too many audio requests. Wait a minute.');
       const body = await readBody(req);
       const idem = String(body.idempotencyKey || '').slice(0, 100);
@@ -1201,16 +1279,17 @@ async function api(req, res, url) {
     }
     if (p === '/api/video/generate' && method === 'POST') {
       const user = await requireUser(req, res); if (!user) return;
+      if (maintenanceBlock(res, user)) return; // whole-app maintenance: before any credit charge/payment
       if (!rateLimit('video:' + user.id, 20, 60000)) return fail(res, 429, 'Too many video requests. Wait a minute.');
       const body = await readBody(req);
       const prompt = String(body.prompt || '').trim();
       if (!prompt || prompt.length > 2000) return fail(res, 400, 'Video prompt must be 1-2000 characters.');
       const provider = videoProvider();
       const creditsPerSec = videoCreditsPerSec();
-      const ratio = String(body.ratio || '9:16');
+      const ratio = String(body.ratio || (provider === 'clod' ? '16:9' : '9:16'));
       const resolution = String(body.resolution || videoResolutions()[videoResolutions().length - 1]);
       const duration = Number(body.duration);
-      if (!VIDEO_RATIOS.includes(ratio)) return fail(res, 400, 'ratio must be 9:16, 16:9 or 1:1');
+      if (!videoRatios().includes(ratio)) return fail(res, 400, `ratio must be ${videoRatios().join(', ')}`);
       // Unconfigured: accept any known resolution so the setup-required
       // response (not a validation error) is what the user sees.
       const knownResolutions = provider ? videoResolutions() : ['480P', '720P', '768P'];
@@ -1234,7 +1313,7 @@ async function api(req, res, url) {
           'VIDEO_MAINTENANCE');
       }
       if (!videoConfigured()) {
-        return fail(res, 503, 'AI Video is coming soon. Admin: set AGNES_API_KEY (free trial) or MINIMAX_API_KEY to enable it. No credits were deducted.', 'SETUP_REQUIRED');
+        return fail(res, 503, 'AI Video is coming soon. Admin: set CLOD_API_KEY (free tier), AGNES_API_KEY (free trial) or MINIMAX_API_KEY to enable it. No credits were deducted.', 'SETUP_REQUIRED');
       }
       // Reconcile abandoned/stuck active jobs first (outside the
       // reservation transaction below): a provider-completed job frees
@@ -1260,17 +1339,37 @@ async function api(req, res, url) {
           // not count, so a provider failure never blocks the user all day.
           await query('INSERT INTO credit_balances(user_id,balance) VALUES($1,0) ON CONFLICT(user_id) DO NOTHING', [user.id], client);
           await one('SELECT balance FROM credit_balances WHERE user_id=$1 FOR UPDATE', [user.id], client);
-          if (provider === 'agnes') {
-            // Agnes free tier: only 1 video generating globally at a time.
+          if (provider === 'agnes' || provider === 'clod') {
+            // Free tiers: only 1 video generating globally at a time.
             // The advisory lock serializes reservations across users until
             // commit, so two concurrent requests cannot both pass.
             await query('SELECT pg_advisory_xact_lock($1,$2)', [20261216, 1], client);
             const busy = await one(
               `SELECT COUNT(*)::int c FROM video_generations
-               WHERE provider='agnes' AND status IN ('queued','running')`, [], client);
+               WHERE provider=$1 AND status IN ('queued','running')`, [provider], client);
             if (busy.c >= 1) {
               const e = new Error('AI Video is busy generating another video right now. Please wait a minute and try again. No credits were deducted.');
               e.code = 'VIDEO_BUSY'; e.status = 429; throw e;
+            }
+          }
+          if (provider === 'clod' && ENV.videoGlobalDailyLimit > 0) {
+            // CLōD free allowance is only ~3 videos/day for the WHOLE
+            // account (admin test jobs consume it too), so cap globally
+            // before any credit deduction. Day boundary: Asia/Yangon.
+            // Count jobs that reserved/consumed quota: still active,
+            // succeeded, or failed after a provider task was created.
+            // A create rejected before a task exists (402/503) is free.
+            await query('SELECT pg_advisory_xact_lock($1,$2)', [20261216, 2], client);
+            const globalToday = await one(
+              `SELECT COUNT(*)::int c FROM video_generations
+               WHERE provider='clod'
+                 AND (created_at AT TIME ZONE 'Asia/Yangon')::date
+                   = (now() AT TIME ZONE 'Asia/Yangon')::date
+                 AND (status IN ('queued','running','succeeded')
+                      OR provider_task_id IS NOT NULL)`, [], client);
+            if (globalToday.c >= ENV.videoGlobalDailyLimit) {
+              const e = new Error(`ဒီနေ့အတွက် Video ထုတ်နိုင်တဲ့ အရေအတွက် ပြည့်သွားပါပြီ (${ENV.videoGlobalDailyLimit} ခု/ရက်)။ မနက်ဖြန် ပြန်စမ်းပါ။ Credits မဖြတ်ပါ။ (Today's AI Video limit for everyone is full (${ENV.videoGlobalDailyLimit}/day). Please try again tomorrow. No credits were deducted.)`);
+              e.code = 'VIDEO_GLOBAL_DAILY_LIMIT'; e.status = 429; throw e;
             }
           }
           const todayCount = await one(
@@ -1291,7 +1390,7 @@ async function api(req, res, url) {
           return { job, balance: adj.balance, duplicate: false };
         });
       } catch (e) {
-        if (e.code === 'VIDEO_DAILY_LIMIT' || e.code === 'VIDEO_BUSY') return fail(res, 429, e.message, e.code);
+        if (e.code === 'VIDEO_DAILY_LIMIT' || e.code === 'VIDEO_BUSY' || e.code === 'VIDEO_GLOBAL_DAILY_LIMIT') return fail(res, 429, e.message, e.code);
         if (e.code === 'INSUFFICIENT_CREDITS') {
           return fail(res, 402, 'Not enough credits for AI Video. Claim daily credits or top up in Wallet.', 'INSUFFICIENT_CREDITS');
         }
@@ -1339,6 +1438,8 @@ async function api(req, res, url) {
       return send(res, 200, { jobs: rows.map(publicVideoJob), balance: await getBalance(user.id),
         videoConfigured: videoConfigured(), videoProvider: videoProvider(),
         videoMaintenance: ENV.videoMaintenance,
+        videoRatios: videoRatios(), videoHasAudio: videoHasAudio(),
+        videoGlobalDailyLimit: ENV.videoGlobalDailyLimit,
         videoResolutions: videoResolutions(), videoCreditsPerSec: videoCreditsPerSec() });
     }
     const videoJobMatch = p.match(/^\/api\/video\/jobs\/(\d+)$/);
@@ -1363,6 +1464,7 @@ async function api(req, res, url) {
     }
     if (p === '/api/wallet/daily-claim' && method === 'POST') {
       const user = await requireUser(req, res); if (!user) return;
+      if (maintenanceBlock(res, user)) return; // whole-app maintenance: before any credit charge/payment
       const amount = await numSetting('daily_free_credits', 5);
       if (amount <= 0) return fail(res, 400, 'Daily free credits are currently disabled.');
       const key = `daily:${user.id}:${new Date().toISOString().slice(0, 10)}`;
@@ -1373,6 +1475,7 @@ async function api(req, res, url) {
     }
     if (p === '/api/payments' && method === 'POST') {
       const user = await requireUser(req, res); if (!user) return;
+      if (maintenanceBlock(res, user)) return; // whole-app maintenance: before any credit charge/payment
       if (!rateLimit('pay:' + user.id, 10, 3600000)) return fail(res, 429, 'Too many payment submissions. Please wait and contact admin if needed.');
       const body = await readBody(req);
       const { kind, itemId, method: payMethod, transactionId, amountMmk, screenshot } = body;
@@ -1689,7 +1792,9 @@ async function api(req, res, url) {
 
 // ---------- static ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.wasm': 'application/wasm', '.md': 'text/markdown; charset=utf-8' };
-const server = http.createServer(async (req, res) => {
+// Named handler so the same code serves Render (http server below) and
+// Vercel serverless (api/index.js exports this handler).
+async function requestHandler(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   let url;
@@ -1709,7 +1814,8 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
     res.end(data);
   } catch { res.writeHead(404); res.end('Not found'); }
-});
+}
+const server = http.createServer(requestHandler);
 // ---------- Telegram bot self-setup ----------
 // The server already holds BOT_TOKEN (Render env), so on startup it
 // configures the bot itself via the Bot API: webhook (for /start feature
@@ -1769,4 +1875,4 @@ if (require.main === module) {
   // startup setup hit a transient Telegram/network failure.
   setInterval(() => { ensureTelegramBotSetup().catch(() => {}); }, 30 * 60 * 1000).unref();
 }
-module.exports = { server, pool, initDb, verifyTelegramInitData, ensureTelegramMenuButton, ensureTelegramBotSetup };
+module.exports = { server, requestHandler, pool, initDb, verifyTelegramInitData, ensureTelegramMenuButton, ensureTelegramBotSetup };

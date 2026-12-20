@@ -44,6 +44,8 @@ const I18N = {
     feedbackThanks:'ကျေးဇူးအများကြီး တင်ပါတယ်! 🙏',
     feedbackThanksSub:'သင့် Feedback ကို လက်ခံရရှိပါပြီ။ ပိုကောင်းအောင် ဆက်လက် ကြိုးစားပါမယ် ✨',
     video:'AI Video', videoTitle:'🎬 AI Video', videoSub:'စာသားကနေ အသံပါတဲ့ video အတိုလေး ဖန်တီးပါ — TikTok / Reels အတွက် အကောင်းဆုံး',
+    videoSubNoAudio:'စာသားကနေ video အတိုလေး ဖန်တီးပါ — 16:9 အချိုးအစား၊ အသံမပါပါ',
+    videoClodNote:'ℹ️ လက်ရှိ provider က 16:9 (1280×704) ပဲ ရပါတယ်၊ အသံမပါပါ။ တစ်နေ့ ထုတ်နိုင်တဲ့ အရေအတွက် အကန့်အသတ် ရှိပါတယ်။',
     videoPrompt:'Video အကြောင်းအရာ ရိုက်ထည့်ပါ', videoPromptPh:'ဥပမာ — ရန်ကုန်မြို့ ညနေခင်း၊ လက်ဖက်ရည်ဆိုင်ရှေ့မှာ လူငယ်တွေ ရယ်မောနေကြတယ်၊ cinematic camera movement…',
     ratio:'အချိုးအစား', duration:'ကြာချိန်', resolution:'Resolution', seconds:'စက္ကန့်',
     videoCost:'ကုန်ကျမယ့် Credits', videoGenerate:'🎬 Video ထုတ်မယ်', videoGenerating:'Video ဖန်တီးနေပါတယ်…',
@@ -53,6 +55,9 @@ const I18N = {
     videoMaintenance:'🛠 Video feature ကို ပြင်ဆင်နေပါသည်',
     videoMaintenanceSub:'ပြင်ဆင်ပြီးရင် ပြန်ဖွင့်ပေးပါမယ်။ ပြင်ဆင်နေစဉ်အတွင်း Credits လုံးဝ မဖြတ်ပါ။',
     videoMaintenanceAdmin:'🛡️ Admin test mode — ပြင်ဆင်နေစဉ် စမ်းသပ်ဖို့ Video ထုတ်နိုင်ပါတယ်',
+    maintenance:'🛠 App ကို ပြင်ဆင်နေပါသည် (Maintenance)',
+    maintenanceSub:'ခဏစောင့်ပြီး ပြန်လာခဲ့ပါ။ ပြင်ဆင်နေစဉ်အတွင်း Generate / Payment လုပ်လို့ မရသေးပါ၊ Credits လုံးဝ မဖြတ်ပါ။',
+    maintenanceAdmin:'🛡️ Admin test mode — ပြင်ဆင်နေစဉ် စမ်းသပ်သုံးနိုင်ပါတယ်',
     videoAdminTest:'Admin test mode',
     recentVideos:'🕘 မကြာသေးခင် Video များ', noVideos:'Video မထုတ်ရသေးပါ။ ပထမဆုံး video လေး စမ်းထုတ်ကြည့်ပါ။',
     download:'⬇️ Download', openVideo:'▶️ ဖွင့်ကြည့်မယ်', videoTimeout:'ကြာနေလို့ စောင့်တာ ရပ်လိုက်ပါတယ်။ Video က Recent ထဲမှာ ဆက်ရှိနေပြီး နောက်မှ ပြန်ကြည့်နိုင်ပါတယ်။',
@@ -108,6 +113,8 @@ const I18N = {
     feedbackThanks:'Thank you so much! 🙏',
     feedbackThanksSub:'We received your feedback and will keep improving ✨',
     video:'AI Video', videoTitle:'🎬 AI Video', videoSub:'Create a short video with sound from text — perfect for TikTok / Reels',
+    videoSubNoAudio:'Create a short video from text — 16:9 only, no audio',
+    videoClodNote:'ℹ️ Current provider supports 16:9 (1280×704) only, with no audio. Daily generations are limited.',
     videoPrompt:'Describe your video', videoPromptPh:'e.g. Yangon at sunset, young friends laughing outside a tea shop, cinematic camera movement…',
     ratio:'Aspect ratio', duration:'Duration', resolution:'Resolution', seconds:'seconds',
     videoCost:'Credits cost', videoGenerate:'🎬 Generate Video', videoGenerating:'Creating your video…',
@@ -117,6 +124,9 @@ const I18N = {
     videoMaintenance:'🛠 AI Video is under maintenance',
     videoMaintenanceSub:'It will reopen when fixed. No credits are deducted during maintenance.',
     videoMaintenanceAdmin:'🛡️ Admin test mode — you can still generate to verify the fix',
+    maintenance:'🛠 The app is under maintenance',
+    maintenanceSub:'Please come back shortly. Generation and payments are paused; no credits are deducted.',
+    maintenanceAdmin:'🛡️ Admin test mode — you can still test during maintenance',
     videoAdminTest:'Admin test mode',
     recentVideos:'🕘 Recent Videos', noVideos:'No videos yet. Create your first one.',
     download:'⬇️ Download', openVideo:'▶️ Open video', videoTimeout:'Stopped waiting because it is taking long. Your video stays in Recent Videos to check later.',
@@ -162,6 +172,11 @@ function initialView() {
 }
 const t = k => (I18N[state.user?.language || 'my'] || I18N.my)[k] || k;
 const isAdminUser = () => Boolean(state.user?.isAdmin || state.user?.unlimited);
+// Whole-app maintenance flag from /api/config (MAINTENANCE_MODE=on).
+const appMaintenance = () => Boolean(state.config?.maintenance);
+const maintenanceNoticeHtml = () => appMaintenance()
+  ? `<div class="notice" style="margin:0 0 14px"><b>${t('maintenance')}</b><br>${t('maintenanceSub')}${isAdminUser() ? `<br>${t('maintenanceAdmin')}` : ''}</div>`
+  : '';
 const costLabel = cost => isAdminUser() ? t('adminFree') : `🪙 ${cost}`;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtDate = s => {
@@ -285,6 +300,7 @@ async function viewHome(v) {
   state.me = me; state.user = me.user; renderChrome();
   const u = me.user;
   v.innerHTML = `<div class="stagger">
+    ${maintenanceNoticeHtml()}
     <div class="hero">
       <div class="hello">${t('hello')}</div>
       <div class="name">${esc(u.firstName || 'Friend')}${u.lastName ? ' ' + esc(u.lastName) : ''}</div>
@@ -417,8 +433,9 @@ function openFeedback() {
     }
   };
 }
-// ---------- AI Video (Agnes primary, MiniMax fallback) ----------
-// Resolution options/pricing come from /api/config (provider-dependent:
+// ---------- AI Video (CLōD primary, Agnes, MiniMax fallback) ----------
+// Resolution/ratio options and pricing come from /api/config
+// (provider-dependent: CLōD = 720P + 16:9 only + no audio,
 // Agnes = 720P only, MiniMax = 480P/768P); these are offline fallbacks.
 const VIDEO_CREDITS_PER_SEC = { '480P': 10, '720P': 10, '768P': 16 };
 const videoResolutions = () => {
@@ -430,11 +447,18 @@ const videoMinCost = () => Math.min(...videoResolutions().map(r =>
 // Maintenance flag from /api/config (server default ON). Non-admins see
 // the notice and cannot generate; admins can still test-generate.
 const videoMaintenance = () => Boolean(state.config?.videoMaintenance);
+const videoProviderName = () => state.config?.videoProvider || null;
+const videoRatios = () => {
+  const fromConfig = state.config?.videoRatios;
+  return Array.isArray(fromConfig) && fromConfig.length ? fromConfig : ['9:16', '16:9', '1:1'];
+};
+const videoHasAudio = () => state.config?.videoHasAudio !== false;
+const videoSubText = () => (videoHasAudio() ? t('videoSub') : t('videoSubNoAudio'));
 const videoCardHtml = () => `
   <button class="video-card" data-open-video>
     <span class="vc-icon">${videoMaintenance() ? '🛠' : '🎬'}</span>
     <span class="vc-text"><b>${t('videoTitle')} <span class="premium-tag">${t('premium')}</span></b>
-    <small>${videoMaintenance() ? t('videoMaintenance') : t('videoSub')}</small></span>
+    <small>${videoMaintenance() ? t('videoMaintenance') : videoSubText()}</small></span>
     <span class="cost">${videoMaintenance() && !isAdminUser() ? '🛠' : isAdminUser() ? t('adminFree') : `🪙 ${videoMinCost()}+ ${t('videoFrom')}`}</span><span class="arrow">›</span>
   </button>`;
 function bindVideoButtons(root) {
@@ -449,19 +473,21 @@ function openVideoTool() {
   // everyone else sees the notice with the generate action disabled.
   const canGenerate = configured && (!maintenance || admin);
   const resolutions = videoResolutions();
-  let ratio = '9:16', duration = 5, busy = false, cancelled = false;
+  const ratios = videoRatios();
+  let ratio = ratios.includes('9:16') ? '9:16' : ratios[0], duration = 5, busy = false, cancelled = false;
   let resolution = resolutions.includes('768P') ? '768P' : resolutions[resolutions.length - 1];
   const cost = () => isAdminUser() ? 0 : (state.config?.videoCreditsPerSec?.[resolution] || VIDEO_CREDITS_PER_SEC[resolution]) * duration;
   const sheet = openSheet(`
     <h2>${t('videoTitle')} <span class="premium-tag">${t('premium')}</span></h2>
-    <p class="sub" style="margin-bottom:2px">${t('videoSub')}</p>
+    <p class="sub" style="margin-bottom:2px">${videoSubText()}</p>
+    ${videoProviderName() === 'clod' ? `<div class="notice" style="margin-top:12px">${t('videoClodNote')}</div>` : ''}
     ${maintenance ? `<div class="notice" style="margin-top:12px"><b>${t('videoMaintenance')}</b><br>${t('videoMaintenanceSub')}${admin && configured ? `<br>${t('videoMaintenanceAdmin')}` : ''}</div>`
       : configured ? '' : `<div class="notice" style="margin-top:12px"><b>${t('videoSetup')}</b><br>${t('videoSetupSub')}</div>`}
     <label class="fl">${t('videoPrompt')}</label>
     <textarea class="ta" id="video-prompt" maxlength="2000" placeholder="${esc(t('videoPromptPh'))}" ${canGenerate ? '' : 'disabled'}></textarea>
     <label class="fl">${t('ratio')}</label>
     <div class="seg" id="video-ratio">
-      ${['9:16','16:9','1:1'].map(r => `<button data-v="${r}" class="${r===ratio?'on':''}" ${canGenerate ? '' : 'disabled'}>${r}</button>`).join('')}
+      ${ratios.map(r => `<button data-v="${r}" class="${r===ratio?'on':''}" ${canGenerate ? '' : 'disabled'}>${r}</button>`).join('')}
     </div>
     <label class="fl">${t('duration')}</label>
     <div class="seg" id="video-duration">
@@ -2430,6 +2456,7 @@ function openAudioTool() {
 async function viewTools(v) {
   const tools = await loadTools();
   v.innerHTML = `<h1 class="page">${t('toolsTitle')}</h1><p class="sub">${t('toolsSub')}</p>
+    ${maintenanceNoticeHtml()}
     ${state.config && !state.config.aiConfigured ? `<div class="notice">⚙️ ${t('setupNeeded')}: AI_API_KEY</div>` : ''}
     ${videoCardHtml()}
     ${audioCardHtml()}
