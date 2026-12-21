@@ -65,12 +65,19 @@ const ENV = {
   webappUrl: process.env.WEBAPP_URL || '',
   telegramApiBase: (process.env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').replace(/\/$/, ''),
   telegramWebhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET || '',
+  madsSecret: process.env.MADS_SECRET || '',
 };
 const CREATOR = 'Creator by HTET MYET AUNG';
 const APP_VERSION = '1.0.0';
 // AI Audio Enhancer runs entirely in the browser (Web Audio DSP); the
 // server only charges/refunds credits, it never receives the audio file.
 const AUDIO_ENHANCE_COST = 5;
+// Mini Ads (Mini Empire) rewarded ads: +2 credits per watched ad, hard cap
+// 10 ad-reward credits/user/day shared by client claim + signed callback.
+const MINIADS_BLOCK_ID = 'mb-a54f70cf5c';
+const AD_REWARD_CREDITS = 2;
+const AD_REWARD_DAILY_CAP = 10;
+const AD_REWARD_COOLDOWN_MS = 60000;
 const AUDIO_MAX_SECONDS = 300;
 const AUDIO_MAX_BYTES = 25 * 1024 * 1024;
 const FEEDBACK_CATEGORIES = {
@@ -403,6 +410,27 @@ async function adjustCredits(client, userId, amount, type, description, idempote
 async function getBalance(userId, client) {
   const r = await one('SELECT balance FROM credit_balances WHERE user_id=$1', [userId], client);
   return r ? r.balance : 0;
+}
+// Grant one Mini Ads reward inside tx(). Balance row lock serializes per
+// user so the shared daily cap + cooldown cannot be raced.
+async function grantAdReward(client, userId, idempotencyKey, source) {
+  await query('INSERT INTO credit_balances(user_id,balance) VALUES($1,0) ON CONFLICT(user_id) DO NOTHING', [userId], client);
+  await one('SELECT balance FROM credit_balances WHERE user_id=$1 FOR UPDATE', [userId], client);
+  const dup = await one('SELECT balance_after FROM credit_transactions WHERE idempotency_key=$1', [idempotencyKey], client);
+  if (dup) return { duplicate: true, balance: dup.balance_after, claimed: 0 };
+  if (source === 'client') {
+    const last = await one("SELECT created_at FROM credit_transactions WHERE user_id=$1 AND type='ad_reward' AND description='Mini Ads rewarded (client)' ORDER BY id DESC LIMIT 1", [userId], client);
+    if (last && Date.now() - new Date(last.created_at).getTime() < AD_REWARD_COOLDOWN_MS) {
+      const e = new Error('Please wait a minute before the next ad reward.'); e.code = 'AD_COOLDOWN'; throw e;
+    }
+  }
+  const today = await one("SELECT COALESCE(SUM(amount),0)::int total FROM credit_transactions WHERE user_id=$1 AND type='ad_reward' AND amount>0 AND created_at::date = CURRENT_DATE", [userId], client);
+  if (today.total + AD_REWARD_CREDITS > AD_REWARD_DAILY_CAP) {
+    const e = new Error('Daily ad reward limit reached. Come back tomorrow.'); e.code = 'AD_CAP'; throw e;
+  }
+  const r = await adjustCredits(client, userId, AD_REWARD_CREDITS, 'ad_reward',
+    source === 'client' ? 'Mini Ads rewarded (client)' : 'Mini Ads rewarded (callback)', idempotencyKey);
+  return { duplicate: r.duplicate, balance: r.balance, claimed: r.duplicate ? 0 : AD_REWARD_CREDITS };
 }
 async function currentPlan(userId, client) {
   const r = await one(`SELECT p.* FROM subscriptions s JOIN plans p ON p.id=s.plan_id
@@ -1122,6 +1150,7 @@ async function api(req, res, url) {
         paymentMethods: PAYMENT_METHODS, creator: CREATOR, appVersion: APP_VERSION,
         dailyFreeCredits: await numSetting('daily_free_credits', 5),
         referralRewardCredits: await numSetting('referral_reward_credits', 20),
+        miniAds: { blockId: MINIADS_BLOCK_ID, rewardCredits: AD_REWARD_CREDITS, dailyCapCredits: AD_REWARD_DAILY_CAP },
       });
     }
     if (p === '/api/telegram/webhook' && method === 'POST') return handleTelegramWebhook(req, res);
@@ -1474,6 +1503,43 @@ async function api(req, res, url) {
       await log(user.id, 'daily_claim', { amount });
       return send(res, 200, { balance: r.balance, claimed: amount });
     }
+    if (p === '/api/wallet/ad-reward' && method === 'POST') {
+      const user = await requireUser(req, res); if (!user) return;
+      if (maintenanceBlock(res, user)) return;
+      const body = await readBody(req);
+      const idem = String(body.idempotencyKey || '').slice(0, 100);
+      if (idem.length < 8) return fail(res, 400, 'idempotencyKey is required.');
+      try {
+        const r = await tx(client => grantAdReward(client, user.id, `ad:client:${user.id}:${idem}`, 'client'));
+        await log(user.id, 'ad_reward', { source: 'client', claimed: r.claimed, duplicate: r.duplicate });
+        return send(res, 200, { balance: r.balance, claimed: r.claimed, duplicate: r.duplicate });
+      } catch (e) {
+        if (e.code === 'AD_COOLDOWN' || e.code === 'AD_CAP') return fail(res, 429, e.message, e.code);
+        throw e;
+      }
+    }
+    if (p === '/mads-reward' && method === 'GET') {
+      // Mini Ads server callback. Fail closed until MADS_SECRET is set.
+      if (!ENV.madsSecret) return fail(res, 503, 'Reward callback not configured.', 'SETUP_REQUIRED');
+      const userParam = String(url.searchParams.get('user') || '');
+      const block = String(url.searchParams.get('block') || '');
+      const ts = String(url.searchParams.get('ts') || '');
+      const sig = String(url.searchParams.get('sig') || '');
+      const want = crypto.createHmac('sha256', ENV.madsSecret).update(`${block}:${userParam}:${ts}`).digest('hex');
+      const fresh = Number.isFinite(Number(ts)) && Math.abs(Date.now() / 1000 - Number(ts)) < 600;
+      const same = sig.length === want.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want));
+      if (block !== MINIADS_BLOCK_ID || !fresh || !same) return fail(res, 403, 'Invalid reward signature.');
+      const target = await one('SELECT id FROM users WHERE telegram_id=$1', [userParam]);
+      if (!target) return fail(res, 404, 'User not found.');
+      try {
+        const r = await tx(client => grantAdReward(client, target.id, `ad:callback:${userParam}:${ts}`, 'callback'));
+        await log(target.id, 'ad_reward', { source: 'callback', claimed: r.claimed, duplicate: r.duplicate });
+        return send(res, 200, { ok: true, claimed: r.claimed, duplicate: r.duplicate });
+      } catch (e) {
+        if (e.code === 'AD_CAP') return send(res, 200, { ok: true, claimed: 0, capped: true });
+        throw e;
+      }
+    }
     if (p === '/api/payments' && method === 'POST') {
       const user = await requireUser(req, res); if (!user) return;
       if (maintenanceBlock(res, user)) return; // whole-app maintenance: before any credit charge/payment
@@ -1800,7 +1866,7 @@ async function requestHandler(req, res) {
   res.setHeader('Referrer-Policy', 'no-referrer');
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400); return res.end('Bad request'); }
-  if (url.pathname.startsWith('/api/')) {
+  if (url.pathname.startsWith('/api/') || url.pathname === '/mads-reward') {
     return api(req, res, url).catch(e => { console.error('API crash:', e); send(res, 500, { error: 'Something went wrong on the server. Please try again in a moment.' }); });
   }
   const publicDir = path.join(ROOT, 'public');
