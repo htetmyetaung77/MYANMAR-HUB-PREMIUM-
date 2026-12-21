@@ -43,7 +43,7 @@ const I18N = {
     featured:'⭐ Featured AI Tools', seeAll:'အားလုံးကြည့်ရန်', recent:'🕘 Recent Activity',
     noRecent:'ဒီမှာ မကြာသေးခင်က လုပ်ဆောင်ချက်တွေ ပြပါမယ်။ ပထမဆုံး AI tool တစ်ခုကို စမ်းကြည့်ပါ။',
     daily:'Daily Credits', dailySub:'နေ့တိုင်း အခမဲ့ ရယူပါ',
-    watchAd:'ကြော်ငြာကြည့်ပြီး Credits ယူပါ', watchAdSub:'ကြော်ငြာတစ်ခု အဆုံးထိကြည့်ရင် +2 Credits (တစ်နေ့ အများဆုံး 10)',
+    watchAd:'ကြော်ငြာကြည့်ပြီး Credits ယူပါ', watchAdSub:'ကြော်ငြာတစ်ခု အဆုံးထိကြည့်ရင် +3 Credits (တစ်နေ့ အများဆုံး 15)',
     adNoFill:'အခုချိန် ကြော်ငြာ မရှိသေးပါ။ နောက်မှ ပြန်စမ်းပါ။', adBusy:'ကြော်ငြာ ဖွင့်နေပါတယ်၊ ခဏစောင့်ပါ။',
     adError:'ကြော်ငြာ ဖွင့်မရပါ။ Telegram ထဲကနေ ပြန်ဖွင့်ပြီး စမ်းပါ။', adDone:'ကြော်ငြာကြည့်ပြီးပါပြီ', invite:'သူငယ်ချင်းဖိတ်ရန်', topup:'Credits ဖြည့်ရန်', history:'History',
     toolsTitle:'AI Tools 🤖', toolsSub:'လုပ်ငန်းနဲ့ content အတွက် AI tool ၁၀ မျိုး — မြန်မာ / English နှစ်မျိုးလုံး ရပါတယ်။',
@@ -116,7 +116,7 @@ const I18N = {
     featured:'⭐ Featured AI Tools', seeAll:'See all', recent:'🕘 Recent Activity',
     noRecent:'Your recent activity will appear here. Try your first AI tool.',
     daily:'Daily Credits', dailySub:'Claim free every day',
-    watchAd:'Watch ad, earn Credits', watchAdSub:'Watch one ad to the end for +2 Credits (max 10/day)',
+    watchAd:'Watch ad, earn Credits', watchAdSub:'Watch one ad to the end for +3 Credits (max 15/day)',
     adNoFill:'No ad right now. Try again later.', adBusy:'An ad is already open, please wait.',
     adError:'Ad could not be shown. Reopen inside Telegram and try again.', adDone:'Ad watched', invite:'Invite friends', topup:'Top up credits', history:'History',
     toolsTitle:'AI Tools 🤖', toolsSub:'10 AI tools for business & content — in Myanmar or English.',
@@ -2575,7 +2575,7 @@ async function viewWallet(v) {
       <div class="name" style="font-size:40px;margin-bottom:6px">🪙 ${w.balance}</div>
       <span class="plan-chip ${w.plan.id==='pro'?'pro':''}">${esc(w.plan.name)} PLAN</span>
       <button class="btn" id="claim" style="margin-top:18px;background:rgba(255,255,255,.16);box-shadow:none;border:1px solid rgba(255,255,255,.35)">${t('claimDaily')} (+${w.dailyFreeCredits})</button>
-      <button class="btn" data-watch-ad style="margin-top:10px;background:rgba(255,255,255,.16);box-shadow:none;border:1px solid rgba(255,255,255,.35)">📺 ${t('watchAd')} (+2)</button>
+      <button class="btn" data-watch-ad style="margin-top:10px;background:rgba(255,255,255,.16);box-shadow:none;border:1px solid rgba(255,255,255,.35)">📺 ${t('watchAd')} (+3)</button>
     </div>
     <div class="section-head"><h2>🇲🇲 ${t('payMethods')}</h2></div>
     <div class="card">${(state.config.paymentMethods || []).map(m => `

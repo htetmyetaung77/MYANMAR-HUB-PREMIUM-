@@ -72,11 +72,11 @@ const APP_VERSION = '1.0.0';
 // AI Audio Enhancer runs entirely in the browser (Web Audio DSP); the
 // server only charges/refunds credits, it never receives the audio file.
 const AUDIO_ENHANCE_COST = 5;
-// Mini Ads (Mini Empire) rewarded ads: +2 credits per watched ad, hard cap
-// 10 ad-reward credits/user/day shared by client claim + signed callback.
+// Mini Ads (Mini Empire) rewarded ads: +3 credits per watched ad, hard cap
+// 15 ad-reward credits/user/day shared by client claim + signed callback.
 const MINIADS_BLOCK_ID = 'mb-a54f70cf5c';
-const AD_REWARD_CREDITS = 2;
-const AD_REWARD_DAILY_CAP = 10;
+const AD_REWARD_CREDITS = 3;
+const AD_REWARD_DAILY_CAP = 15;
 const AD_REWARD_COOLDOWN_MS = 60000;
 const AUDIO_MAX_SECONDS = 300;
 const AUDIO_MAX_BYTES = 25 * 1024 * 1024;

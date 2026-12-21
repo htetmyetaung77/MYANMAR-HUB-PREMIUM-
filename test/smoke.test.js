@@ -361,13 +361,13 @@ async function main() {
     check('Referred user joins', user2.status === 200);
     const me1 = await call('/api/me', { token: t1 });
     check('Referral reward credited (+20)', me1.data.user.balance === 34, `(balance=${me1.data.user.balance})`);
-    // Mini Ads rewarded: client claim +2, idempotent, cooldown, auth (fresh user)
+    // Mini Ads rewarded: client claim +3, idempotent, cooldown, auth (fresh user)
     const adUser = await call('/api/auth/telegram', { method: 'POST', body: { initData: makeInitData({ id: 444444, first_name: 'AdFan' }) } });
     const tAd = adUser.data.token;
     const ad1 = await call('/api/wallet/ad-reward', { method: 'POST', token: tAd, body: { idempotencyKey: 'ad-test-1' } });
-    check('Ad reward client claim +2', ad1.status === 200 && ad1.data.claimed === 2 && ad1.data.balance === 12, `(status=${ad1.status} balance=${ad1.data.balance})`);
+    check('Ad reward client claim +3', ad1.status === 200 && ad1.data.claimed === 3 && ad1.data.balance === 13, `(status=${ad1.status} balance=${ad1.data.balance})`);
     const adDup = await call('/api/wallet/ad-reward', { method: 'POST', token: tAd, body: { idempotencyKey: 'ad-test-1' } });
-    check('Ad reward duplicate not double-granted', adDup.status === 200 && adDup.data.claimed === 0 && adDup.data.balance === 12);
+    check('Ad reward duplicate not double-granted', adDup.status === 200 && adDup.data.claimed === 0 && adDup.data.balance === 13);
     const adCool = await call('/api/wallet/ad-reward', { method: 'POST', token: tAd, body: { idempotencyKey: 'ad-test-2' } });
     check('Ad reward cooldown 429', adCool.status === 429);
     const adUnauth = await call('/api/wallet/ad-reward', { method: 'POST', body: { idempotencyKey: 'ad-test-3' } });
@@ -383,24 +383,24 @@ async function main() {
     const cbWrongBlock = await call(`/mads-reward?user=444444&block=mb-0000000000&ts=${tsNow}&sig=${madsSig('mb-0000000000', '444444', tsNow)}`);
     check('Mads callback wrong block 403', cbWrongBlock.status === 403);
     const cb1 = await call(`/mads-reward?user=444444&block=mb-a54f70cf5c&ts=${tsNow}&sig=${madsSig('mb-a54f70cf5c', '444444', tsNow)}`);
-    check('Mads callback grants +2', cb1.status === 200 && cb1.data.claimed === 2, `(status=${cb1.status} claimed=${cb1.data.claimed})`);
+    check('Mads callback grants +3', cb1.status === 200 && cb1.data.claimed === 3, `(status=${cb1.status} claimed=${cb1.data.claimed})`);
     const cbReplay = await call(`/mads-reward?user=444444&block=mb-a54f70cf5c&ts=${tsNow}&sig=${madsSig('mb-a54f70cf5c', '444444', tsNow)}`);
     check('Mads callback replay no double', cbReplay.status === 200 && cbReplay.data.claimed === 0);
-    // shared daily cap: already 4 today, 3 more callbacks = 10, next capped
+    // shared daily cap: already 6 today, 3 more callbacks = 15, next capped
     for (let i = 1; i <= 3; i++) {
       const ts = tsNow + i;
       const cb = await call(`/mads-reward?user=444444&block=mb-a54f70cf5c&ts=${ts}&sig=${madsSig('mb-a54f70cf5c', '444444', ts)}`);
-      check(`Mads callback cap fill ${i}`, cb.status === 200 && cb.data.claimed === 2);
+      check(`Mads callback cap fill ${i}`, cb.status === 200 && cb.data.claimed === 3);
     }
     const tsCap = tsNow + 9;
     const cbCap = await call(`/mads-reward?user=444444&block=mb-a54f70cf5c&ts=${tsCap}&sig=${madsSig('mb-a54f70cf5c', '444444', tsCap)}`);
-    check('Mads shared daily cap 10', cbCap.status === 200 && cbCap.data.claimed === 0 && cbCap.data.capped === true);
+    check('Mads shared daily cap 15', cbCap.status === 200 && cbCap.data.claimed === 0 && cbCap.data.capped === true);
     const cfgAds = await call('/api/config');
-    check('Config miniAds rules, no secret', cfgAds.data.miniAds?.blockId === 'mb-a54f70cf5c' && cfgAds.data.miniAds?.rewardCredits === 2 && !JSON.stringify(cfgAds.data).includes('test-mads-secret'));
+    check('Config miniAds rules, no secret', cfgAds.data.miniAds?.blockId === 'mb-a54f70cf5c' && cfgAds.data.miniAds?.rewardCredits === 3 && cfgAds.data.miniAds?.dailyCapCredits === 15 && !JSON.stringify(cfgAds.data).includes('test-mads-secret'));
     const miniAdsIndexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
     check('MiniAds SDK script order', miniAdsIndexHtml.indexOf('telegram-web-app.js') < miniAdsIndexHtml.indexOf('app.miniempire.app/mads/sdk.js'));
     const miniAdsAppJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
-    check('MiniAds init + Watch ad UI', miniAdsAppJs.includes("blockId: 'mb-a54f70cf5c'") && miniAdsAppJs.includes("botId: '8817350774'") && miniAdsAppJs.includes('ကြော်ငြာကြည့်ပြီး Credits ယူပါ'));
+    check('MiniAds init + Watch ad UI', miniAdsAppJs.includes("blockId: 'mb-a54f70cf5c'") && miniAdsAppJs.includes("botId: '8817350774'") && miniAdsAppJs.includes('ကြော်ငြာကြည့်ပြီး Credits ယူပါ') && miniAdsAppJs.includes('+3 Credits') && miniAdsAppJs.includes('(+3)') && !miniAdsAppJs.includes('+2 Credits'));
 
     // payment flow
     const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
@@ -567,7 +567,7 @@ async function main() {
     check('Statistics users/generations', st.status === 200 && s.totalUsers === 6 && s.newUsersToday === 6
       && s.newUsers7d === 6 && s.newUsers30d === 6 && s.activeUsers7d === 2
       && s.totalGenerations === 3 && s.generationsToday === 3, JSON.stringify({ u: s.totalUsers, g: s.totalGenerations }));
-    check('Statistics credits issued/spent', s.creditsIssued === 215 && s.creditsSpent === 1,
+    check('Statistics credits issued/spent', s.creditsIssued === 220 && s.creditsSpent === 1,
       `(issued=${s.creditsIssued} spent=${s.creditsSpent})`);
     check('Statistics payments + revenue', s.payments.pending === 0 && s.payments.approved === 1
       && s.payments.rejected === 0 && s.payments.approvedRevenueMmk === 3000 && s.payments.approvedRevenue30dMmk === 3000);
