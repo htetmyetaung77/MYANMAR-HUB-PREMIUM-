@@ -106,6 +106,21 @@ const TOOLS = [
 ];
 
 // ---------- database (external PostgreSQL, e.g. Neon) ----------
+// pg warns (and pg v9 changes semantics) when the connection string carries
+// sslmode=prefer/require/verify-ca. TLS is configured explicitly via the
+// `ssl` option at Pool creation, so strip sslmode/uselibpqcompat from the
+// string handed to pg: identical TLS behavior, no warning, and the
+// DATABASE_URL environment value itself is left untouched.
+function pgConnectionString(url) {
+  let out = String(url);
+  let prev;
+  do {
+    prev = out;
+    out = out.replace(/([?&])(?:sslmode|uselibpqcompat)=[^&]*&?/gi, (m, p) => (p === '?' ? '?' : ''));
+  } while (out !== prev);
+  return out.replace(/\?&/, '?').replace(/[?&]$/, '');
+}
+
 function poolConfig() {
   const url = ENV.databaseUrl;
   let ssl = false;
@@ -116,7 +131,7 @@ function poolConfig() {
     // is needed for Neon's pooler endpoint certificates.
     if (!local || /sslmode=require/i.test(url)) ssl = { rejectUnauthorized: false };
   } catch { /* invalid URL: pg will surface the error on connect */ }
-  return { connectionString: url, ssl, max: 5, idleTimeoutMillis: 30000, connectionTimeoutMillis: 10000, options: '-c timezone=UTC' };
+  return { connectionString: pgConnectionString(url), ssl, max: 5, idleTimeoutMillis: 30000, connectionTimeoutMillis: 10000, options: '-c timezone=UTC' };
 }
 const pool = ENV.databaseUrl ? new Pool(poolConfig()) : null;
 if (pool) {
@@ -1864,6 +1879,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=u
 async function requestHandler(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org");
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400); return res.end('Bad request'); }
   if (url.pathname.startsWith('/api/') || url.pathname === '/mads-reward') {
