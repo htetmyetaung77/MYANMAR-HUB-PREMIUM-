@@ -3,6 +3,63 @@ const tg = window.Telegram?.WebApp;
 if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor('#05060f'); tg.setBackgroundColor('#05060f'); } catch {} }
 const haptic = (type = 'light') => { try { tg?.HapticFeedback?.impactOccurred(type); } catch {} };
 const hapticOk = () => { try { tg?.HapticFeedback?.notificationOccurred('success'); } catch {} };
+// ❄️ December winter snowfall (seasonal, auto-off outside December).
+// Set SNOW_ENABLED=false to disable entirely; ?snow=1 forces a preview.
+const SNOW_ENABLED = true;
+function initSnow() {
+  try {
+    if (!SNOW_ENABLED) return;
+    const forced = new URLSearchParams(location.search).get('snow') === '1';
+    if (!forced && new Date().getMonth() !== 11) return; // December only
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const canvas = document.createElement('canvas');
+    canvas.className = 'snow-canvas'; canvas.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(canvas);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) { canvas.remove(); return; }
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    let W = 0, H = 0, flakes = [], raf = 0, running = false;
+    const makeFlakes = () => {
+      const count = Math.max(35, Math.min(90, Math.round(W / 9)));
+      flakes = Array.from({ length: count }, () => ({
+        x: Math.random() * W, y: Math.random() * H,
+        r: 0.8 + Math.random() * 2.2,          // radius px
+        vy: 0.35 + Math.random() * 0.85,       // fall speed
+        sway: Math.random() * Math.PI * 2,     // sway phase
+        swaySpeed: 0.004 + Math.random() * 0.01,
+        alpha: 0.35 + Math.random() * 0.55,
+      }));
+    };
+    const resize = () => {
+      W = window.innerWidth; H = window.innerHeight;
+      canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      makeFlakes();
+    };
+    const tick = () => {
+      if (!running) return;
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = '#ffffff';
+      for (const f of flakes) {
+        f.sway += f.swaySpeed;
+        f.y += f.vy;
+        f.x += Math.sin(f.sway) * 0.35;
+        if (f.y > H + 4) { f.y = -4; f.x = Math.random() * W; }
+        if (f.x > W + 4) f.x = -4; else if (f.x < -4) f.x = W + 4;
+        ctx.globalAlpha = f.alpha;
+        ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      raf = requestAnimationFrame(tick);
+    };
+    const start = () => { if (!running && !document.hidden) { running = true; raf = requestAnimationFrame(tick); } };
+    const stop = () => { running = false; cancelAnimationFrame(raf); };
+    resize(); start();
+    window.addEventListener('resize', resize);
+    document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));
+  } catch {}
+}
+initSnow();
 // Mini Ads controller, created once at load (also starts panel auto ads).
 let miniAd = null;
 try {

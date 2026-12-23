@@ -419,6 +419,11 @@ async function main() {
     check('MiniAds SDK script order', miniAdsIndexHtml.indexOf('telegram-web-app.js') < miniAdsIndexHtml.indexOf('app.miniempire.app/mads/sdk.js'));
     const miniAdsAppJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
     check('MiniAds init + Watch ad UI', miniAdsAppJs.includes("blockId: 'mb-a54f70cf5c'") && miniAdsAppJs.includes("botId: '8817350774'") && miniAdsAppJs.includes('ကြော်ငြာကြည့်ပြီး Credits ယူပါ') && miniAdsAppJs.includes('+3 Credits') && miniAdsAppJs.includes('(+3)') && !miniAdsAppJs.includes('+2 Credits'));
+    const snowCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+    check('December snowfall (Dec-only, reduced-motion, visibility pause, pointer-events none)',
+      miniAdsAppJs.includes('SNOW_ENABLED') && miniAdsAppJs.includes('getMonth() !== 11') &&
+      miniAdsAppJs.includes('prefers-reduced-motion') && miniAdsAppJs.includes('visibilitychange') &&
+      snowCss.includes('.snow-canvas') && snowCss.includes('pointer-events:none'));
 
     // payment flow
     const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
