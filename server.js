@@ -792,8 +792,14 @@ async function requireAdmin(req, res) {
 }
 
 // ---------- AI ----------
+const aiFriendlyError = language => {
+  const e = new Error(language === 'en'
+    ? 'AI is busy right now. Please wait a moment and try again. No credits were deducted.'
+    : 'AI အခု အလုပ်များနေပါတယ်။ ခဏစောင့်ပြီး ပြန်စမ်းပါ။ Credits မဖြတ်ထားပါ။');
+  e.status = 502; e.expose = true; e.code = 'AI_PROVIDER_ERROR'; return e;
+};
 async function callAI(tool, input, language) {
-  if (!ENV.aiKey) { const e = new Error('AI is not configured yet. Admin: set AI_API_KEY (and AI_MODEL) in server environment variables.'); e.code = 'SETUP_REQUIRED'; throw e; }
+  if (!ENV.aiKey) { console.error('[ai] AI_API_KEY not configured'); throw aiFriendlyError(language); }
   const langName = language === 'en' ? 'English' : 'Myanmar (Burmese Unicode)';
   let r;
   try {
@@ -809,22 +815,24 @@ async function callAI(tool, input, language) {
     }),
       signal: AbortSignal.timeout(process.env.VERCEL ? 50000 : 60000),
     });
-  } catch {
-    const e = new Error('AI provider is unreachable right now. No credits were deducted. Please try again in a moment.');
-    e.status = 502; e.expose = true; throw e;
+  } catch (err) {
+    console.error(`[ai] provider network error: ${err?.name || 'Error'} ${String(err?.cause?.code || err?.message || '').slice(0, 120)}`);
+    throw aiFriendlyError(language);
   }
   const raw = await r.text().catch(() => '');
   let data = null;
   try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
   if (!r.ok) {
-    const detail = data?.error?.message || data?.message || '';
-    { const e = new Error(`AI provider error (${r.status})${detail ? ': ' + String(detail).slice(0, 200) : ''}. No credits were deducted. Please try again.`); e.status = 502; e.expose = true; throw e; }
+    const detail = data?.error?.message || data?.message || raw || '';
+    console.error(`[ai] provider HTTP ${r.status}: ${String(detail).replace(/sk-[A-Za-z0-9_-]+/g, '[redacted]').slice(0, 300)}`);
+    throw aiFriendlyError(language);
   }
   if (!data || !Array.isArray(data.choices)) {
-    { const e = new Error('AI provider returned an unexpected response. No credits were deducted. Please try again.'); e.status = 502; e.expose = true; throw e; }
+    console.error('[ai] provider returned unexpected/non-JSON response');
+    throw aiFriendlyError(language);
   }
   const text = data.choices[0]?.message?.content?.trim();
-  if (!text) { const e = new Error('AI returned an empty result. No credits were deducted.'); e.status = 502; e.expose = true; throw e; }
+  if (!text) { console.error('[ai] provider returned empty result'); throw aiFriendlyError(language); }
   return text;
 }
 
@@ -1227,7 +1235,7 @@ async function api(req, res, url) {
       const admin = isAdmin(user);
       const cost = admin ? 0 : tool.cost; // admin/owner: unlimited free use, balance untouched
       if (!admin && tool.premium && (await currentPlan(user.id)).id === 'free') return fail(res, 403, 'This is a premium tool. Upgrade to BASIC or PRO to use it.', 'PREMIUM_REQUIRED');
-      if (!admin && await getBalance(user.id) < tool.cost) return fail(res, 402, 'Not enough credits. Claim daily credits or top up in Wallet.', 'INSUFFICIENT_CREDITS');
+      if (!admin && await getBalance(user.id) < tool.cost) return fail(res, 402, 'Credits မလောက်ပါ။ ကြော်ငြာကြည့်ပြီး +3 ယူပါ (သို့) Wallet မှာ ဖြည့်ပါ။ Not enough credits.', 'INSUFFICIENT_CREDITS');
       const output = await callAI(tool, input, language); // throws before any deduction on failure/setup
       let result;
       try {
@@ -1868,7 +1876,7 @@ async function api(req, res, url) {
     const status = e.status || 500;
     return fail(res, status, status >= 500 && !e.expose
       ? 'Something went wrong on the server. Please try again in a moment.'
-      : (e.message || 'Server error'));
+      : (e.message || 'Server error'), e.code);
   }
 }
 

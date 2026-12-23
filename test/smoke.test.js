@@ -39,6 +39,10 @@ async function main() {
   const ai = http.createServer((req, res) => {
     let body = ''; req.on('data', c => body += c);
     req.on('end', () => {
+      if (aiMode === 'provider-error') {
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: { message: 'quota exceeded for org SECRET-DETAIL-XYZ' } }));
+      }
       if (aiMode === 'text-ok') {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
         return res.end('OK');
@@ -342,10 +346,24 @@ async function main() {
     aiMode = 'json';
     const meBadAi = await call('/api/me', { token: t1 });
     check('Non-JSON AI response -> friendly error, no deduction, no parse error leaked',
-      badAi.status >= 400 && /unexpected response/i.test(badAi.data.error || '') &&
+      badAi.status >= 400 && /Credits မဖြတ်ထားပါ/.test(badAi.data.error || '') &&
       !/not valid JSON|Unexpected token/i.test(badAi.data.error || '') &&
       meBadAi.data.user.balance === 9,
       `(status=${badAi.status} error=${badAi.data.error} balance=${meBadAi.data.user.balance})`);
+    aiMode = 'provider-error';
+    const provErr = await call('/api/ai/generate', { method: 'POST', token: t1, body: { toolId: 'fb-caption', input: 'tea shop', language: 'my', idempotencyKey: 'gen-prov-err' } });
+    aiMode = 'json';
+    const meProvErr = await call('/api/me', { token: t1 });
+    check('Provider HTTP error -> friendly Burmese only, no detail leaked, no deduction',
+      provErr.status === 502 && provErr.data.code === 'AI_PROVIDER_ERROR' &&
+      /ခဏစောင့်ပြီး ပြန်စမ်းပါ/.test(provErr.data.error || '') &&
+      !/SECRET-DETAIL|quota|429|provider/i.test(provErr.data.error || '') &&
+      meProvErr.data.user.balance === 9,
+      `(status=${provErr.status} error=${provErr.data.error} balance=${meProvErr.data.user.balance})`);
+    const appJsSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    check('Client: insufficient-credits Watch Ad prompt + result Share with bot link',
+      appJsSrc.includes("e.code === 'INSUFFICIENT_CREDITS'") && appJsSrc.includes('data-watch-ad') &&
+      appJsSrc.includes('watchAdGet') && appJsSrc.includes("id=\"out-share\"") && appJsSrc.includes('botLink()'));
     const premium = await call('/api/ai/generate', { method: 'POST', token: t1, body: { toolId: 'marketing', input: 'x', language: 'en', idempotencyKey: 'gen-2' } });
     check('Premium tool blocked on FREE', premium.status === 403);
 

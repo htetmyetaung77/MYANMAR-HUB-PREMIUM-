@@ -36,6 +36,12 @@ const watchAdCardHtml = () => `
 function bindWatchAdButtons(root) {
   root.querySelectorAll('[data-watch-ad]').forEach(b => b.onclick = () => watchAd(b));
 }
+function shareToTelegram(text, url) {
+  haptic();
+  const share = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}`;
+  if (tg?.openTelegramLink) tg.openTelegramLink(share); else window.open(share, '_blank', 'noopener');
+}
+const botLink = () => state.config?.botUsername ? `https://t.me/${state.config.botUsername}` : 'https://t.me/myanmar_ai_hub_bot';
 
 const I18N = {
   my: { home:'ပင်မ', tools:'AI Tools', referral:'ဖိတ်ခေါ်', wallet:'Wallet', profile:'Profile',
@@ -45,7 +51,7 @@ const I18N = {
     daily:'Daily Credits', dailySub:'နေ့တိုင်း အခမဲ့ ရယူပါ',
     watchAd:'ကြော်ငြာကြည့်ပြီး Credits ယူပါ', watchAdSub:'ကြော်ငြာတစ်ခု အဆုံးထိကြည့်ရင် +3 Credits (တစ်နေ့ အများဆုံး 15)',
     adNoFill:'အခုချိန် ကြော်ငြာ မရှိသေးပါ။ နောက်မှ ပြန်စမ်းပါ။', adBusy:'ကြော်ငြာ ဖွင့်နေပါတယ်၊ ခဏစောင့်ပါ။',
-    adError:'ကြော်ငြာ ဖွင့်မရပါ။ Telegram ထဲကနေ ပြန်ဖွင့်ပြီး စမ်းပါ။', adDone:'ကြော်ငြာကြည့်ပြီးပါပြီ', invite:'သူငယ်ချင်းဖိတ်ရန်', topup:'Credits ဖြည့်ရန်', history:'History',
+    adError:'ကြော်ငြာ ဖွင့်မရပါ။ Telegram ထဲကနေ ပြန်ဖွင့်ပြီး စမ်းပါ။', adDone:'ကြော်ငြာကြည့်ပြီးပါပြီ', watchAdGet:'📺 ကြော်ငြာကြည့်ပြီး +3 ယူပါ', notEnough:'Credits မလောက်ပါ', shareResult:'📤 Share', invite:'သူငယ်ချင်းဖိတ်ရန်', topup:'Credits ဖြည့်ရန်', history:'History',
     toolsTitle:'AI Tools 🤖', toolsSub:'လုပ်ငန်းနဲ့ content အတွက် AI tool ၁၀ မျိုး — မြန်မာ / English နှစ်မျိုးလုံး ရပါတယ်။',
     inputLabel:'အကြောင်းအရာ ရိုက်ထည့်ပါ', inputPh:'ဥပမာ — မြန်မာရိုးရာ လက်ဖက်ရည်ဆိုင် အသစ်ဖွင့်မယ်၊ လူငယ်တွေ လာအောင် ရေးပေးပါ…',
     langLabel:'ဘာသာစကား', generate:'✨ Generate လုပ်မယ်', generating:'AI က ဖန်တီးနေပါတယ်…',
@@ -118,7 +124,7 @@ const I18N = {
     daily:'Daily Credits', dailySub:'Claim free every day',
     watchAd:'Watch ad, earn Credits', watchAdSub:'Watch one ad to the end for +3 Credits (max 15/day)',
     adNoFill:'No ad right now. Try again later.', adBusy:'An ad is already open, please wait.',
-    adError:'Ad could not be shown. Reopen inside Telegram and try again.', adDone:'Ad watched', invite:'Invite friends', topup:'Top up credits', history:'History',
+    adError:'Ad could not be shown. Reopen inside Telegram and try again.', adDone:'Ad watched', watchAdGet:'📺 Watch ad for +3', notEnough:'Not enough credits', shareResult:'📤 Share', invite:'Invite friends', topup:'Top up credits', history:'History',
     toolsTitle:'AI Tools 🤖', toolsSub:'10 AI tools for business & content — in Myanmar or English.',
     inputLabel:'Describe what you need', inputPh:'e.g. Opening a new traditional Myanmar tea shop for young customers…',
     langLabel:'Language', generate:'✨ Generate', generating:'AI is creating…',
@@ -245,7 +251,7 @@ async function api(path, opts = {}) {
       : (my ? 'Internet connection စစ်ပြီး ထပ်စမ်းပါ။' : 'Network error. Check your connection and try again.'));
   }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(data.error || ('Error ' + r.status)); e.status = r.status; e.data = data; throw e; }
+  if (!r.ok) { const e = new Error(data.error || ('Error ' + r.status)); e.status = r.status; e.code = data.code; e.data = data; throw e; }
   return data;
 }
 function confirmDialog(message) {
@@ -2549,14 +2555,19 @@ function openTool(toolId) {
         <div class="result">${esc(lastOutput)}</div>
         <div class="btn-row" style="margin-top:12px">
           <button class="btn" id="out-copy">${t('copy')}</button>
+          <button class="btn ghost" id="out-share">${t('shareResult')}</button>
           <button class="btn ghost" id="out-regen">${t('regen')} · ${costLabel(tool.cost)}</button>
         </div>`;
       sheet.querySelector('#out-copy').onclick = () => copyText(lastOutput);
+      sheet.querySelector('#out-share').onclick = () => shareToTelegram(lastOutput + '\n\n— MYANMAR AI HUB 🇲🇲✨', botLink());
       sheet.querySelector('#out-regen').onclick = generate;
       sheet.querySelector('#tool-out').scrollIntoView({ behavior:'smooth', block:'nearest' });
     } catch (e) {
-      sheet.querySelector('#tool-out').innerHTML = `<div class="notice" style="margin:0">⚠️ ${esc(e.message)}</div>`;
-      toast(e.message, 'err');
+      const insufficient = e.code === 'INSUFFICIENT_CREDITS' || e.status === 402;
+      sheet.querySelector('#tool-out').innerHTML = `<div class="notice" style="margin:0">⚠️ ${esc(insufficient ? t('notEnough') : e.message)}</div>`
+        + (insufficient ? `<button class="btn" data-watch-ad style="margin-top:12px">${t('watchAdGet')}</button>` : '');
+      if (insufficient) bindWatchAdButtons(sheet.querySelector('#tool-out'));
+      toast(insufficient ? t('notEnough') : e.message, 'err');
     } finally {
       busy = false; btn.disabled = false; btn.innerHTML = `${t('generate')} · ${costLabel(tool.cost)}`;
     }
@@ -2725,9 +2736,7 @@ async function viewReferral(v) {
     $('#ref-copy').onclick = () => copyText(r.link);
     $('#ref-invite').onclick = () => {
       haptic();
-      const text = encodeURIComponent('MYANMAR AI HUB — Premium AI Tools 🇲🇲✨');
-      const share = `https://t.me/share/url?url=${encodeURIComponent(r.link)}&text=${text}`;
-      if (tg?.openTelegramLink) tg.openTelegramLink(share); else window.open(share, '_blank', 'noopener');
+      shareToTelegram('MYANMAR AI HUB — Premium AI Tools 🇲🇲✨ AI tool ၁၀ မျိုး အခမဲ့ credits နဲ့ စမ်းသုံးကြည့်ပါ။', r.link);
     };
   }
 }
