@@ -419,6 +419,11 @@ async function main() {
     check('MiniAds SDK script order', miniAdsIndexHtml.indexOf('telegram-web-app.js') < miniAdsIndexHtml.indexOf('app.miniempire.app/mads/sdk.js'));
     const miniAdsAppJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
     check('MiniAds init + Watch ad UI', miniAdsAppJs.includes("blockId: 'mb-a54f70cf5c'") && miniAdsAppJs.includes("botId: '8817350774'") && miniAdsAppJs.includes('ကြော်ငြာကြည့်ပြီး Credits ယူပါ') && miniAdsAppJs.includes('+3 Credits') && miniAdsAppJs.includes('(+3)') && !miniAdsAppJs.includes('+2 Credits'));
+    check('Adsterra Smartlink sponsored card (labelled, no-credit, external openLink)',
+      miniAdsAppJs.includes('https://full-measure.org/4/90b63f6b594c090730ebeb45d617950a')
+      && miniAdsAppJs.includes('data-sponsored-deals') && miniAdsAppJs.includes('sponsoredCardHtml()')
+      && miniAdsAppJs.includes('credit မရပါ') && miniAdsAppJs.includes('Sponsored link (no credits)')
+      && miniAdsAppJs.includes('tg.openLink(SPONSORED_DEALS_URL)'));
     const serverJs = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
     check('DB init serialized across instances (advisory xact lock before SCHEMA, retry kept)',
       serverJs.includes('pg_advisory_xact_lock($1, $2)')
