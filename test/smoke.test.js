@@ -419,6 +419,11 @@ async function main() {
     check('MiniAds SDK script order', miniAdsIndexHtml.indexOf('telegram-web-app.js') < miniAdsIndexHtml.indexOf('app.miniempire.app/mads/sdk.js'));
     const miniAdsAppJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
     check('MiniAds init + Watch ad UI', miniAdsAppJs.includes("blockId: 'mb-a54f70cf5c'") && miniAdsAppJs.includes("botId: '8817350774'") && miniAdsAppJs.includes('ကြော်ငြာကြည့်ပြီး Credits ယူပါ') && miniAdsAppJs.includes('+3 Credits') && miniAdsAppJs.includes('(+3)') && !miniAdsAppJs.includes('+2 Credits'));
+    const serverJs = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+    check('DB init serialized across instances (advisory xact lock before SCHEMA, retry kept)',
+      serverJs.includes('pg_advisory_xact_lock($1, $2)')
+      && serverJs.indexOf('pg_advisory_xact_lock') < serverJs.indexOf('await client.query(SCHEMA)')
+      && serverJs.includes('attempt >= 5'));
     const snowCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
     check('December snowfall (Dec-only, reduced-motion, visibility pause, pointer-events none)',
       miniAdsAppJs.includes('SNOW_ENABLED') && miniAdsAppJs.includes('getMonth() !== 11') &&

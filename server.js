@@ -348,6 +348,13 @@ async function seed(client) {
 }
 let dbReady = false;
 let initPromise = null;
+// QA-20261224-22: serialize DB init across concurrent serverless cold
+// instances. Without this, each instance runs the SCHEMA transaction at
+// once and they can deadlock on catalog/table locks (retry then succeeds,
+// but logs noise and slows cold starts). A transaction-scoped advisory
+// lock is pooler-safe (released on COMMIT/ROLLBACK) and makes other
+// instances wait, then run the idempotent schema/seed harmlessly.
+const DB_INIT_LOCK_KEYS = [20261224, 22];
 function initDb() {
   if (!pool) {
     console.error('⚠️ DATABASE_URL is not set — database features are disabled. Set DATABASE_URL to an external Postgres (e.g. free Neon) connection string.');
@@ -358,7 +365,11 @@ function initDb() {
       // Retry a few times: hosted Postgres (Neon) may cold-start.
       for (let attempt = 1; ; attempt++) {
         try {
-          await tx(async client => { await client.query(SCHEMA); await seed(client); });
+          await tx(async client => {
+            await client.query('SELECT pg_advisory_xact_lock($1, $2)', DB_INIT_LOCK_KEYS);
+            await client.query(SCHEMA);
+            await seed(client);
+          });
           dbReady = true;
           console.log('✅ PostgreSQL connected; schema ready.');
           return true;
