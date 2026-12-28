@@ -61,7 +61,7 @@ const ENV = {
   maintenance: ['on', 'true', '1', 'yes'].includes(
     String(process.env.MAINTENANCE_MODE || '').trim().toLowerCase()),
   databaseUrl: process.env.DATABASE_URL || '',
-  allowDevAuth: process.env.ALLOW_DEV_AUTH === 'true',
+  allowDevAuth: process.env.ALLOW_DEV_AUTH === 'true' && !process.env.VERCEL && process.env.NODE_ENV !== 'production',
   webappUrl: process.env.WEBAPP_URL || '',
   telegramApiBase: (process.env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').replace(/\/$/, ''),
   telegramWebhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET || '',
@@ -1619,7 +1619,8 @@ async function api(req, res, url) {
     }
     if (p === '/api/referral' && method === 'GET') {
       const user = await requireUser(req, res); if (!user) return;
-      const link = ENV.botUsername ? `https://t.me/${ENV.botUsername}?startapp=${user.referral_code}` : '';
+      const shortName = (process.env.BOT_MINIAPP_SHORT_NAME || 'aihubbot').replace(/[^A-Za-z0-9_]/g, '');
+      const link = ENV.botUsername ? `https://t.me/${ENV.botUsername}/${shortName}?startapp=${user.referral_code}` : '';
       const stats = await one('SELECT COUNT(*)::int total FROM referrals WHERE referrer_user_id=$1', [user.id]);
       const earned = await one('SELECT COALESCE(SUM(credits),0)::int c FROM referral_rewards WHERE user_id=$1', [user.id]);
       const history = await query(`SELECT r.created_at, u.first_name, u.username, rr.credits FROM referrals r

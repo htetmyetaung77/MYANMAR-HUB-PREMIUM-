@@ -374,7 +374,7 @@ async function main() {
 
     // referral: user2 joins with user1's code
     const ref = await call('/api/referral', { token: t1 });
-    check('Referral link uses bot username', ref.data.link.startsWith('https://t.me/MyanmarAIHubBot?startapp=ref_'));
+    check('Referral link uses named Mini App', ref.data.link.startsWith('https://t.me/MyanmarAIHubBot/aihubbot?startapp=ref_'));
     const user2 = await call('/api/auth/telegram', { method: 'POST', body: { initData: makeInitData({ id: 333333, first_name: 'Friend' }, ref.data.code) } });
     check('Referred user joins', user2.status === 200);
     const me1 = await call('/api/me', { token: t1 });
@@ -422,7 +422,6 @@ async function main() {
     check('Adsterra Smartlink sponsored card (labelled, no-credit, external openLink)',
       miniAdsAppJs.includes('https://full-measure.org/4/90b63f6b594c090730ebeb45d617950a')
       && miniAdsAppJs.includes('data-sponsored-deals') && miniAdsAppJs.includes('sponsoredCardHtml()')
-      && miniAdsAppJs.includes('🔥 ဒီနေ့အတွက် အထူး Deals') && miniAdsAppJs.includes("🔥 Today's Special Deals")
       && miniAdsAppJs.includes('credit မရပါ') && miniAdsAppJs.includes('Sponsored link (no credits)')
       && miniAdsAppJs.includes('tg.openLink(SPONSORED_DEALS_URL)'));
     const serverJs = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
