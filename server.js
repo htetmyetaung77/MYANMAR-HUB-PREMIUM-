@@ -66,6 +66,7 @@ const ENV = {
   telegramApiBase: (process.env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').replace(/\/$/, ''),
   telegramWebhookSecret: process.env.TELEGRAM_WEBHOOK_SECRET || '',
   madsSecret: process.env.MADS_SECRET || '',
+  tadsWebhookSecret: process.env.TADS_WEBHOOK_SECRET || '',
 };
 const CREATOR = 'Creator by HTET MYET AUNG';
 const APP_VERSION = '1.0.0';
@@ -75,6 +76,7 @@ const AUDIO_ENHANCE_COST = 5;
 // Mini Ads (Mini Empire) rewarded ads: +3 credits per watched ad, hard cap
 // 15 ad-reward credits/user/day shared by client claim + signed callback.
 const MINIADS_BLOCK_ID = 'mb-a54f70cf5c';
+const TADS_WIDGET_ID = '14800'; // MYANMAR AI HUB BOT (Rewarded)
 const AD_REWARD_CREDITS = 3;
 const AD_REWARD_DAILY_CAP = 15;
 const AD_REWARD_COOLDOWN_MS = 60000;
@@ -490,7 +492,7 @@ async function grantAdReward(client, userId, idempotencyKey, source) {
     const e = new Error('Daily ad reward limit reached. Come back tomorrow.'); e.code = 'AD_CAP'; throw e;
   }
   const r = await adjustCredits(client, userId, AD_REWARD_CREDITS, 'ad_reward',
-    source === 'client' ? 'Mini Ads rewarded (client)' : 'Mini Ads rewarded (callback)', idempotencyKey);
+    source === 'client' ? 'Mini Ads rewarded (client)' : source === 'tads' ? 'TADS rewarded (webhook)' : 'Mini Ads rewarded (callback)', idempotencyKey);
   return { duplicate: r.duplicate, balance: r.balance, claimed: r.duplicate ? 0 : AD_REWARD_CREDITS };
 }
 async function currentPlan(userId, client) {
@@ -809,6 +811,14 @@ function readBody(req) {
     let size = 0; const chunks = [];
     req.on('data', c => { size += c.length; if (size > 7 * 1024 * 1024) { const e = new Error('Request body too large (max 7MB). Screenshot must be under 5MB.'); e.status = 413; reject(e); req.destroy(); } else chunks.push(c); });
     req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}); } catch { const e = new Error('Invalid JSON in request body'); e.status = 400; reject(e); } });
+    req.on('error', reject);
+  });
+}
+function readRawBody(req, maxBytes = 65536) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', c => { size += c.length; if (size > maxBytes) { const e = new Error('Request body too large'); e.status = 413; reject(e); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
@@ -1619,6 +1629,34 @@ async function api(req, res, url) {
         throw e;
       }
     }
+    if (p === '/tads-reward' && method === 'POST') {
+      // TADS reward webhook. Fail closed until TADS_WEBHOOK_SECRET is set:
+      // no secret = no grants, ever. Signature: X-TADS-Signature
+      // t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<rawBody>">, max age 5 min.
+      if (!ENV.tadsWebhookSecret) return fail(res, 503, 'Reward webhook not configured.', 'SETUP_REQUIRED');
+      const raw = await readRawBody(req);
+      const header = Object.fromEntries(String(req.headers['x-tads-signature'] || '').split(',').map(part => part.split('=').map(x => x.trim())));
+      const t = Number(header.t); const v1 = String(header.v1 || '');
+      const fresh = Number.isFinite(t) && Math.abs(Date.now() / 1000 - t) < 300;
+      const want = crypto.createHmac('sha256', ENV.tadsWebhookSecret).update(`${header.t}.`).update(raw).digest('hex');
+      const same = v1.length === want.length && crypto.timingSafeEqual(Buffer.from(v1), Buffer.from(want));
+      if (!fresh || !same) return fail(res, 401, 'Invalid reward signature.');
+      let payload; try { payload = JSON.parse(raw.toString() || '{}'); } catch { return fail(res, 400, 'Invalid JSON.'); }
+      const telegramId = String(payload.telegram_id || '');
+      const widgetId = String(payload.widget_id || '');
+      if (!/^\d+$/.test(telegramId) || widgetId !== TADS_WIDGET_ID) return fail(res, 400, 'Invalid reward payload.');
+      const target = await one('SELECT id FROM users WHERE telegram_id=$1', [telegramId]);
+      // Unknown user: 200 with no grant so TADS does not retry-loop.
+      if (!target) return send(res, 200, { ok: true, claimed: 0, unknownUser: true });
+      try {
+        const r = await tx(client => grantAdReward(client, target.id, `ad:tads:${telegramId}:${header.t}`, 'tads'));
+        await log(target.id, 'ad_reward', { source: 'tads', claimed: r.claimed, duplicate: r.duplicate });
+        return send(res, 200, { ok: true, claimed: r.claimed, duplicate: r.duplicate });
+      } catch (e) {
+        if (e.code === 'AD_CAP') return send(res, 200, { ok: true, claimed: 0, capped: true });
+        throw e;
+      }
+    }
     if (p === '/api/payments' && method === 'POST') {
       const user = await requireUser(req, res); if (!user) return;
       if (maintenanceBlock(res, user)) return; // whole-app maintenance: before any credit charge/payment
@@ -1947,7 +1985,7 @@ async function requestHandler(req, res) {
   res.setHeader('Content-Security-Policy', "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org");
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400); return res.end('Bad request'); }
-  if (url.pathname.startsWith('/api/') || url.pathname === '/mads-reward') {
+  if (url.pathname.startsWith('/api/') || url.pathname === '/mads-reward' || url.pathname === '/tads-reward') {
     return api(req, res, url).catch(e => { console.error('API crash:', e); send(res, 500, { error: 'Something went wrong on the server. Please try again in a moment.' }); });
   }
   const publicDir = path.join(ROOT, 'public');

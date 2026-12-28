@@ -283,7 +283,7 @@ async function main() {
         MINIMAX_VIDEO_MODEL: 'MiniMax-H3-Lite', VIDEO_DAILY_LIMIT: '5',
         // Empty = unset-equivalent: maintenance defaults ON. Phases that
         // exercise normal user video flows pass 'false' explicitly.
-        VIDEO_MAINTENANCE_MODE: '', MADS_SECRET: 'test-mads-secret', ...extraEnv },
+        VIDEO_MAINTENANCE_MODE: '', MADS_SECRET: 'test-mads-secret', TADS_WEBHOOK_SECRET: 'test-tads-secret', ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     app.stderr.on('data', d => process.stderr.write('[app] ' + d));
@@ -413,6 +413,35 @@ async function main() {
     const tsCap = tsNow + 9;
     const cbCap = await call(`/mads-reward?user=444444&block=mb-a54f70cf5c&ts=${tsCap}&sig=${madsSig('mb-a54f70cf5c', '444444', tsCap)}`);
     check('Mads shared daily cap 15', cbCap.status === 200 && cbCap.data.claimed === 0 && cbCap.data.capped === true);
+    // TADS reward webhook (signed POST, +3, shared cap, idempotent)
+    const tadsUser = await call('/api/auth/telegram', { method: 'POST', body: { initData: makeInitData({ id: 777001, first_name: 'TadsFan' }) } });
+    check('TADS test user registered', tadsUser.status === 200);
+    const tadsCall = (payload, t, secret = 'test-tads-secret') => {
+      const raw = JSON.stringify(payload);
+      const v1 = crypto.createHmac('sha256', secret).update(`${t}.${raw}`).digest('hex');
+      return call('/tads-reward', { method: 'POST', body: payload, headers: { 'X-TADS-Signature': `t=${t},v1=${v1}` } });
+    };
+    const tNow = Math.floor(Date.now() / 1000);
+    const tBad = await tadsCall({ telegram_id: 777001, widget_id: 14800 }, tNow, 'wrong-secret');
+    check('TADS bad signature 401', tBad.status === 401);
+    const tExpired = await tadsCall({ telegram_id: 777001, widget_id: 14800 }, tNow - 3600);
+    check('TADS expired signature 401', tExpired.status === 401);
+    const tUnsigned = await call('/tads-reward', { method: 'POST', body: { telegram_id: 777001, widget_id: 14800 } });
+    check('TADS unsigned 401', tUnsigned.status === 401);
+    const tWrongWidget = await tadsCall({ telegram_id: 777001, widget_id: 99999 }, tNow);
+    check('TADS wrong widget 400', tWrongWidget.status === 400);
+    const tUnknown = await tadsCall({ telegram_id: 999999999, widget_id: 14800 }, tNow);
+    check('TADS unknown user 200 no grant', tUnknown.status === 200 && tUnknown.data.claimed === 0 && tUnknown.data.unknownUser === true);
+    const t1st = await tadsCall({ telegram_id: 777001, widget_id: 14800 }, tNow);
+    check('TADS valid grants +3', t1st.status === 200 && t1st.data.claimed === 3, `(status=${t1st.status} claimed=${t1st.data.claimed})`);
+    const tReplay = await tadsCall({ telegram_id: 777001, widget_id: 14800 }, tNow);
+    check('TADS replay no double', tReplay.status === 200 && tReplay.data.claimed === 0 && tReplay.data.duplicate === true);
+    for (let i = 1; i <= 4; i++) {
+      const tr = await tadsCall({ telegram_id: 777001, widget_id: 14800 }, tNow + i);
+      check(`TADS cap fill ${i}`, tr.status === 200 && tr.data.claimed === 3);
+    }
+    const tCap = await tadsCall({ telegram_id: 777001, widget_id: 14800 }, tNow + 9);
+    check('TADS shared daily cap 15', tCap.status === 200 && tCap.data.claimed === 0 && tCap.data.capped === true);
     const cfgAds = await call('/api/config');
     check('Config miniAds rules, no secret', cfgAds.data.miniAds?.blockId === 'mb-a54f70cf5c' && cfgAds.data.miniAds?.rewardCredits === 3 && cfgAds.data.miniAds?.dailyCapCredits === 15 && !JSON.stringify(cfgAds.data).includes('test-mads-secret'));
     const miniAdsIndexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
@@ -459,7 +488,7 @@ async function main() {
     check('Double approval blocked', approve2.status === 409);
 
     const stats = await call('/api/admin/stats', { token: ta });
-    check('Admin stats', stats.status === 200 && stats.data.totalUsers === 4 && stats.data.totalGenerations === 1);
+    check('Admin stats', stats.status === 200 && stats.data.totalUsers === 5 && stats.data.totalGenerations === 1);
     // Admin/owner unlimited: premium tool free repeatedly, balance untouched
     const adminTools = await call('/api/tools', { token: ta });
     check('Admin tools list shows 0 cost / unlimited', adminTools.data.unlimited === true
@@ -486,13 +515,15 @@ async function main() {
     // --- restart persistence: kill the app server, restart against same DB ---
     app.kill();
     await new Promise(r => app.on('exit', r));
-    spawnApp({ MINIMAX_API_KEY: 'test-minimax-key', VIDEO_DAILY_LIMIT: '2', VIDEO_MAINTENANCE_MODE: 'false' });
+    spawnApp({ MINIMAX_API_KEY: 'test-minimax-key', VIDEO_DAILY_LIMIT: '2', VIDEO_MAINTENANCE_MODE: 'false', TADS_WEBHOOK_SECRET: '' });
     let healthy2 = false;
     for (let i = 0; i < 100; i++) {
       try { const h = await fetch(base + '/api/health'); if (h.ok && (await h.json()).ok) { healthy2 = true; break; } } catch {}
       await new Promise(r => setTimeout(r, 200));
     }
     check('Health ok after restart', healthy2);
+    const tNoSecret = await call('/tads-reward', { method: 'POST', body: { telegram_id: 777001, widget_id: 14800 }, headers: { 'X-TADS-Signature': 't=1,v1=deadbeef' } });
+    check('TADS missing secret fail-closed 503', tNoSecret.status === 503);
     const meAfter = await call('/api/me', { token: t1 });
     check('User + credits survive restart', meAfter.status === 200 && meAfter.data.user.balance === 134, `(balance=${meAfter.data.user?.balance})`);
     const histAfter = await call('/api/history', { token: t1 });
@@ -501,7 +532,7 @@ async function main() {
     const shotAfterBytes = Buffer.from(await shotAfter.arrayBuffer());
     check('Screenshot survives restart', shotAfter.status === 200 && shotAfterBytes.equals(Buffer.from(pngB64, 'base64')));
     const statsAfter = await call('/api/admin/stats', { token: ta });
-    check('Admin stats survive restart', statsAfter.data.totalUsers === 4 && statsAfter.data.approvedRevenueMmk === 3000);
+    check('Admin stats survive restart', statsAfter.data.totalUsers === 5 && statsAfter.data.approvedRevenueMmk === 3000);
 
     // --- Telegram bot: startup self-setup (webhook/menu/commands) ---
     const setWebhook = tgCalls.find(c => c.method === 'setWebhook');
@@ -597,29 +628,29 @@ async function main() {
     const bcEmpty = await call('/api/admin/broadcast', { method: 'POST', token: ta, body: { message: '   ' } });
     check('Empty broadcast rejected', bcEmpty.status === 400);
     const bc = await call('/api/admin/broadcast', { method: 'POST', token: ta, body: { message: '📣 စမ်းသပ် broadcast' } });
-    check('Broadcast counts (5 total, 1 blocked)', bc.status === 200 && bc.data.total === 6 && bc.data.sent === 5 && bc.data.failed === 1,
+    check('Broadcast counts (5 total, 1 blocked)', bc.status === 200 && bc.data.total === 7 && bc.data.sent === 6 && bc.data.failed === 1,
       JSON.stringify(bc.data));
     check('Broadcast attempted to every user',
-      tgCalls.filter(c => c.method === 'sendMessage' && c.payload.text === '📣 စမ်းသပ် broadcast').length === 6);
+      tgCalls.filter(c => c.method === 'sendMessage' && c.payload.text === '📣 စမ်းသပ် broadcast').length === 7);
 
     // --- Admin statistics ---
     const stForbidden = await call('/api/admin/statistics', { token: t1 });
     check('Non-admin statistics forbidden', stForbidden.status === 403);
     const st = await call('/api/admin/statistics', { token: ta });
     const s = st.data;
-    check('Statistics users/generations', st.status === 200 && s.totalUsers === 6 && s.newUsersToday === 6
-      && s.newUsers7d === 6 && s.newUsers30d === 6 && s.activeUsers7d === 2
+    check('Statistics users/generations', st.status === 200 && s.totalUsers === 7 && s.newUsersToday === 7
+      && s.newUsers7d === 7 && s.newUsers30d === 7 && s.activeUsers7d === 2
       && s.totalGenerations === 3 && s.generationsToday === 3, JSON.stringify({ u: s.totalUsers, g: s.totalGenerations }));
-    check('Statistics credits issued/spent', s.creditsIssued === 220 && s.creditsSpent === 1,
+    check('Statistics credits issued/spent', s.creditsIssued === 245 && s.creditsSpent === 1,
       `(issued=${s.creditsIssued} spent=${s.creditsSpent})`);
     check('Statistics payments + revenue', s.payments.pending === 0 && s.payments.approved === 1
       && s.payments.rejected === 0 && s.payments.approvedRevenueMmk === 3000 && s.payments.approvedRevenue30dMmk === 3000);
     check('Statistics referrals + plans + top tools', s.referralCount === 2 && s.referralRewardsIssued === 40
-      && s.subscriptionsByPlan.find(x => x.plan_id === 'free')?.users === 6
+      && s.subscriptionsByPlan.find(x => x.plan_id === 'free')?.users === 7
       && s.topTools[0]?.tool_id === 'marketing' && s.topTools[0]?.generations === 2);
     check('Statistics 14-day series', s.dailySeries.length === 14
-      && s.dailySeries[13].new_users === 6 && s.dailySeries[13].generations === 3
-      && s.broadcastRecipients === 6);
+      && s.dailySeries[13].new_users === 7 && s.dailySeries[13].generations === 3
+      && s.broadcastRecipients === 7);
 
     // --- Feedback ---
     const fbNoAuth = await call('/api/feedback', { method: 'POST', body: { rating: 5 } });
