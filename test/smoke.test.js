@@ -429,16 +429,7 @@ async function main() {
     check('DB init serialized across instances (advisory xact lock before SCHEMA, retry kept)',
       serverJs.includes('pg_advisory_xact_lock($1, $2)')
       && serverJs.indexOf('pg_advisory_xact_lock') < serverJs.indexOf('await client.query(SCHEMA)')
-      && serverJs.includes('attempt >= 3'));
-    check('Cold-start: batched seeds + schema marker fast path + time-box fail-open',
-      serverJs.includes('plans.flat()') && serverJs.includes('pkgs.flat()') && serverJs.includes('settings.flat()')
-      && serverJs.includes("SCHEMA_MARKER_KEY = 'schema_ready_v1'")
-      && serverJs.includes('timeBox(initDb(), DB_INIT_WAIT_MS')
-      && serverJs.includes('connectionTimeoutMillis: 5000')
-      && serverJs.includes('AbortSignal.timeout(10000)'));
-    const apiIndexJs = fs.readFileSync(path.join(__dirname, '..', 'api', 'index.js'), 'utf8');
-    check('Cold-start: serverless entry non-blocking (no await initOnce on request path)',
-      apiIndexJs.includes('initOnce(); // fire-and-forget') && !apiIndexJs.includes('await initOnce()'));
+      && serverJs.includes('attempt >= 5'));
     const snowCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
     check('December snowfall (Dec-only, reduced-motion, visibility pause, pointer-events none)',
       miniAdsAppJs.includes('SNOW_ENABLED') && miniAdsAppJs.includes('getMonth() !== 11') &&

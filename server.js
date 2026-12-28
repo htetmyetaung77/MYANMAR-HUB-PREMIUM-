@@ -131,9 +131,7 @@ function poolConfig() {
     // is needed for Neon's pooler endpoint certificates.
     if (!local || /sslmode=require/i.test(url)) ssl = { rejectUnauthorized: false };
   } catch { /* invalid URL: pg will surface the error on connect */ }
-  // Cold-start bounds: fail a stuck connect/query fast instead of eating
-  // the whole serverless request (webhook fail-open then replies).
-  return { connectionString: pgConnectionString(url), ssl, max: 5, idleTimeoutMillis: 10000, connectionTimeoutMillis: 5000, query_timeout: 15000, options: '-c timezone=UTC' };
+  return { connectionString: pgConnectionString(url), ssl, max: 5, idleTimeoutMillis: 30000, connectionTimeoutMillis: 10000, options: '-c timezone=UTC' };
 }
 const pool = ENV.databaseUrl ? new Pool(poolConfig()) : null;
 if (pool) {
@@ -327,28 +325,26 @@ async function seed(client) {
     ['basic', 'BASIC', 5000, 200, 30, JSON.stringify(['200 AI credits', 'Standard AI tools', 'Generation history'])],
     ['pro', 'PRO', 15000, 1000, 30, JSON.stringify(['1000 AI credits', 'All premium tools', 'Priority access'])],
   ];
-  // Batched multi-row inserts: 3 round-trips total instead of 10 sequential
-  // ones on every cold start. Same rows/values, ON CONFLICT DO NOTHING.
-  await query(`INSERT INTO plans(id,name,price_mmk,credits,duration_days,features)
-    VALUES($1,$2,$3,$4,$5,$6),($7,$8,$9,$10,$11,$12),($13,$14,$15,$16,$17,$18)
-    ON CONFLICT(id) DO NOTHING`, plans.flat(), client);
+  for (const p of plans) {
+    await query('INSERT INTO plans(id,name,price_mmk,credits,duration_days,features) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING', p, client);
+  }
   const pkgs = [
     ['credits-100', '100 Credits', 100, 3000],
     ['credits-500', '500 Credits', 500, 12000],
     ['credits-1500', '1500 Credits', 1500, 30000],
   ];
-  await query(`INSERT INTO credit_packages(id,name,credits,price_mmk)
-    VALUES($1,$2,$3,$4),($5,$6,$7,$8),($9,$10,$11,$12)
-    ON CONFLICT(id) DO NOTHING`, pkgs.flat(), client);
+  for (const p of pkgs) {
+    await query('INSERT INTO credit_packages(id,name,credits,price_mmk) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING', p, client);
+  }
   const settings = [
     ['daily_free_credits', '5'],
     ['referral_reward_credits', '20'],
     ['welcome_credits', '10'],
     ['ai_tools', JSON.stringify(TOOLS.map(({ prompt, ...t }) => ({ ...t, enabled: true })))],
   ];
-  await query(`INSERT INTO admin_settings(key,value)
-    VALUES($1,$2),($3,$4),($5,$6),($7,$8)
-    ON CONFLICT(key) DO NOTHING`, settings.flat(), client);
+  for (const s of settings) {
+    await query('INSERT INTO admin_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING', s, client);
+  }
 }
 let dbReady = false;
 let initPromise = null;
@@ -359,22 +355,6 @@ let initPromise = null;
 // lock is pooler-safe (released on COMMIT/ROLLBACK) and makes other
 // instances wait, then run the idempotent schema/seed harmlessly.
 const DB_INIT_LOCK_KEYS = [20261224, 22];
-// Bump when SCHEMA/seed change: after a full init succeeds, this marker is
-// written in the same transaction, so later cold starts skip the whole
-// SCHEMA+seed transaction (dozens of DDL + advisory-lock queueing across
-// instances) and only pay one indexed lookup. Missing table/marker (fresh
-// or older DB) falls through to the full idempotent init below.
-const SCHEMA_MARKER_KEY = 'schema_ready_v1';
-const DB_INIT_WAIT_MS = 8000;
-// Time-box a promise; on timeout reject with `err` while the underlying
-// work keeps running in the background (init/registration still finish).
-function timeBox(promise, ms, err) {
-  let t;
-  return Promise.race([
-    promise.finally(() => clearTimeout(t)),
-    new Promise((_, reject) => { t = setTimeout(() => reject(err), ms); }),
-  ]);
-}
 function initDb() {
   if (!pool) {
     console.error('⚠️ DATABASE_URL is not set — database features are disabled. Set DATABASE_URL to an external Postgres (e.g. free Neon) connection string.');
@@ -382,31 +362,21 @@ function initDb() {
   }
   if (!initPromise) {
     initPromise = (async () => {
-      // Fast path: schema+seed already applied by an earlier instance.
-      try {
-        const marker = await one('SELECT value FROM admin_settings WHERE key=$1', [SCHEMA_MARKER_KEY]);
-        if (marker) { dbReady = true; return true; }
-      } catch { /* table missing on a fresh DB: full init below */ }
-      // Retry a few times: hosted Postgres (Neon) may cold-start. Kept
-      // short (3 tries, sub-second backoff): the old 5 tries with
-      // 2s/4s/6s/8s sleeps could stall a cold /start for ~20s+; callers
-      // time-box/fail-open and the next request retries init.
+      // Retry a few times: hosted Postgres (Neon) may cold-start.
       for (let attempt = 1; ; attempt++) {
         try {
           await tx(async client => {
             await client.query('SELECT pg_advisory_xact_lock($1, $2)', DB_INIT_LOCK_KEYS);
             await client.query(SCHEMA);
             await seed(client);
-            await query('INSERT INTO admin_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value',
-              [SCHEMA_MARKER_KEY, '1'], client);
           });
           dbReady = true;
           console.log('✅ PostgreSQL connected; schema ready.');
           return true;
         } catch (e) {
-          if (attempt >= 3) { console.error('❌ Database init failed:', e.message); initPromise = null; return false; }
+          if (attempt >= 5) { console.error('❌ Database init failed:', e.message); initPromise = null; return false; }
           console.error(`Database init attempt ${attempt} failed (${e.message}); retrying…`);
-          await new Promise(r => setTimeout(r, 750 * attempt));
+          await new Promise(r => setTimeout(r, 2000 * attempt));
         }
       }
     })();
@@ -415,12 +385,7 @@ function initDb() {
 }
 async function ensureDb() {
   if (!pool) throw dbSetupError();
-  if (!dbReady) {
-    // Time-boxed fail-open gate: never let a slow cold DB init eat the
-    // whole request; init keeps running and the next request succeeds.
-    const e = new Error('Database is unavailable right now. Please try again in a moment.'); e.status = 503;
-    await timeBox(initDb(), DB_INIT_WAIT_MS, e);
-  }
+  if (!dbReady) await initDb();
   if (!dbReady) { const e = new Error('Database is unavailable right now. Please try again in a moment.'); e.status = 503; throw e; }
 }
 async function getSetting(k, d, client) {
@@ -594,16 +559,13 @@ function maintenanceBlock(res, user) {
   return true;
 }
 async function publicUser(user) {
-  const [profile, plan, balance] = await Promise.all([
-    one('SELECT language FROM user_profiles WHERE user_id=$1', [user.id]),
-    currentPlan(user.id),
-    getBalance(user.id),
-  ]);
+  const profile = await one('SELECT language FROM user_profiles WHERE user_id=$1', [user.id]);
+  const plan = await currentPlan(user.id);
   return {
     id: user.id, telegramId: user.telegram_id, username: user.username,
     firstName: user.first_name, lastName: user.last_name, photoUrl: user.photo_url,
     referralCode: user.referral_code, language: profile ? profile.language : 'my',
-    balance, isAdmin: isAdmin(user), unlimited: isAdmin(user),
+    balance: await getBalance(user.id), isAdmin: isAdmin(user), unlimited: isAdmin(user),
     plan: { id: plan.id, name: plan.name },
   };
 }
@@ -632,7 +594,7 @@ async function telegramApi(method, payload, fetchImpl = fetch) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(15000),
     });
     const data = await r.json().catch(() => ({}));
     return { ok: Boolean(data.ok), status: r.status, description: data.description, result: data.result };
@@ -685,13 +647,9 @@ async function handleTelegramWebhook(req, res) {
     const text = String(msg?.text || '').trim();
     const m = text.match(/^\/(start|help|feedback)(?:@\w+)?(?:\s+(\S+))?/i);
     if (!msg || !msg.from || msg.from.is_bot || !msg.chat || !m) return send(res, 200, { ok: true }); // ignore other updates
+    await ensureDb();
     const startParam = m[2] && m[2].startsWith('ref_') ? m[2] : '';
-    // Non-blocking registration: time-box cold DB init + upsert. On a slow
-    // cold start the catch below still sends the welcome immediately
-    // (fail-open, /start never silent); registration keeps running in the
-    // background and opening the app also registers via /api/auth.
-    const slow = new Error('DB slow on cold start; replying fail-open');
-    const user = await timeBox((async () => { await ensureDb(); return upsertUser(msg.from, startParam); })(), DB_INIT_WAIT_MS, slow);
+    const user = await upsertUser(msg.from, startParam);
     if (user.is_banned) {
       await telegramApi('sendMessage', { chat_id: msg.chat.id, text: '🚫 သင့် account ကို ပိတ်ထားပါတယ်။ Admin ကို ဆက်သွယ်ပါ။' });
       return send(res, 200, { ok: true });
@@ -722,8 +680,8 @@ async function handleTelegramWebhook(req, res) {
     let sent = await telegramApi('sendMessage', {
       chat_id: msg.chat.id, text: welcome, parse_mode: 'HTML', reply_markup: featureKeyboard(),
     });
-    for (let attempt = 0; !sent.ok && attempt < 2; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
+    for (let attempt = 0; !sent.ok && attempt < 3; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 1500 * (attempt + 1)));
       sent = await telegramApi('sendMessage', {
         chat_id: msg.chat.id, text: welcome, parse_mode: 'HTML', reply_markup: featureKeyboard(),
       });
@@ -1194,7 +1152,7 @@ async function api(req, res, url) {
       if (!pool) return send(res, 503, { ok: false, maintenance: ENV.maintenance, error: 'DATABASE_URL not configured. Set it to an external Postgres (e.g. free Neon) connection string.' });
       try {
         await pool.query('SELECT 1');
-        if (!dbReady) await timeBox(initDb(), DB_INIT_WAIT_MS, new Error('DB init slow'));
+        if (!dbReady) await initDb();
         let bot = { configured: Boolean(ENV.botToken), setup: lastBotSetup };
         if (ENV.botToken) {
           const info = await telegramApi('getWebhookInfo', {});
@@ -1211,9 +1169,6 @@ async function api(req, res, url) {
       }
     }
     if (p === '/api/config' && method === 'GET') {
-      const [dailyFreeCredits, referralRewardCredits] = await Promise.all([
-        numSetting('daily_free_credits', 5), numSetting('referral_reward_credits', 20),
-      ]);
       return send(res, 200, {
         botUsername: ENV.botUsername, devAuth: ENV.allowDevAuth,
         aiConfigured: Boolean(ENV.aiKey), telegramConfigured: Boolean(ENV.botToken),
@@ -1227,8 +1182,8 @@ async function api(req, res, url) {
         audioEnhanceCost: AUDIO_ENHANCE_COST,
         databaseConfigured: Boolean(ENV.databaseUrl),
         paymentMethods: PAYMENT_METHODS, creator: CREATOR, appVersion: APP_VERSION,
-        dailyFreeCredits,
-        referralRewardCredits,
+        dailyFreeCredits: await numSetting('daily_free_credits', 5),
+        referralRewardCredits: await numSetting('referral_reward_credits', 20),
         miniAds: { blockId: MINIADS_BLOCK_ID, rewardCredits: AD_REWARD_CREDITS, dailyCapCredits: AD_REWARD_DAILY_CAP },
       });
     }
@@ -1999,19 +1954,18 @@ async function ensureTelegramBotSetup(fetchImpl = fetch) {
     ['setMyShortDescription', { short_description: '🇲🇲 AI Tools ၁၀ မျိုး — Caption, Script, Marketing, Translator ကို မြန်မာလို လွယ်ကူစွာ ဖန်တီးနိုင်သော Premium AI App ✨' }],
   ];
   const results = {};
-  // Parallel: 5 sequential Bot API calls used to add seconds to every cold
-  // start. setWebhook keeps its transient-failure retry.
-  await Promise.all(calls.map(async ([method, payload]) => {
+  for (const [method, payload] of calls) {
     let r = await telegramApi(method, payload, fetchImpl);
+    // Webhook is critical for /start: retry transient failures.
     for (let attempt = 0; method === 'setWebhook' && !r.ok && attempt < 3; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+      await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
       r = await telegramApi(method, payload, fetchImpl);
     }
     results[method] = r.ok;
     if (!r.ok) results[method + 'Error'] = String(r.description || r.status || 'unknown').slice(0, 200);
     if (r.ok) console.log(`Telegram ${method} ok`);
     else console.error(`Telegram ${method} failed:`, r.description || r.status);
-  }));
+  }
   lastBotSetup = { at: new Date().toISOString(), results };
   return results;
 }
