@@ -422,6 +422,7 @@ async function main() {
     check('Adsterra Smartlink sponsored card (labelled, no-credit, external openLink)',
       miniAdsAppJs.includes('https://full-measure.org/4/90b63f6b594c090730ebeb45d617950a')
       && miniAdsAppJs.includes('data-sponsored-deals') && miniAdsAppJs.includes('sponsoredCardHtml()')
+      && miniAdsAppJs.includes('🔥 ဒီနေ့အတွက် အထူး Deals') && miniAdsAppJs.includes("🔥 Today's Special Deals")
       && miniAdsAppJs.includes('credit မရပါ') && miniAdsAppJs.includes('Sponsored link (no credits)')
       && miniAdsAppJs.includes('tg.openLink(SPONSORED_DEALS_URL)'));
     const serverJs = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
