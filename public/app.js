@@ -93,6 +93,55 @@ const watchAdCardHtml = () => `
 function bindWatchAdButtons(root) {
   root.querySelectorAll('[data-watch-ad]').forEach(b => b.onclick = () => watchAd(b));
 }
+// TADS rewarded fullscreen widget (#14800). The +3 credits reward is granted
+// ONLY by the signed server webhook (/tads-reward) — the browser callbacks
+// below are UI-only (toast + balance refresh) because they can be faked.
+let tadsControllerPromise = null, watchingTadsAd = false;
+function initTadsController() {
+  if (tadsControllerPromise) return tadsControllerPromise;
+  if (!window.tads?.ads?.init) return Promise.resolve(null);
+  try {
+    tadsControllerPromise = window.tads.ads.init({
+      placement: 14800,
+      type: 'FULLSCREEN_REWARDED',
+      onShowReward: () => {
+        hapticOk();
+        toast(`🎁 ${t('adDone')} · +3 credits`, 'ok');
+        // Webhook grants the reward server-side; refresh balance shortly after.
+        setTimeout(async () => {
+          try {
+            const me = await api('/api/me');
+            state.me = me; state.user = me.user; renderChrome();
+            if (state.view === 'home' || state.view === 'wallet') render();
+          } catch {}
+        }, 2000);
+      },
+      onAdsNotFound: () => { toast(t('adNoFill'), 'err'); },
+    }).catch(() => { tadsControllerPromise = null; return null; });
+  } catch { tadsControllerPromise = null; return Promise.resolve(null); }
+  return tadsControllerPromise;
+}
+async function watchTadsAd(btn) {
+  if (watchingTadsAd) return;
+  watchingTadsAd = true; haptic();
+  if (btn) btn.disabled = true;
+  try {
+    const controller = await initTadsController();
+    if (!controller?.showAd) { toast(t('adError'), 'err'); return; }
+    await controller.showAd();
+  } catch {
+    toast(t('adError'), 'err');
+  } finally { watchingTadsAd = false; if (btn) btn.disabled = false; }
+}
+const tadsAdCardHtml = () => `
+  <button class="feedback-card" data-tads-ad>
+    <span class="fb-icon">🎁</span>
+    <span class="fb-text"><b>${t('tadsWatchAd')}</b><small>${t('watchAdSub')}</small></span>
+    <span class="arrow">›</span>
+  </button>`;
+function bindTadsAdButtons(root) {
+  root.querySelectorAll('[data-tads-ad]').forEach(b => b.onclick = () => watchTadsAd(b));
+}
 // Adsterra Smartlink (owner's sponsored deals link). No callback exists for
 // Smartlinks, so this NEVER grants credits — it is a plain external ad link,
 // kept clearly separate from the MiniAds Watch Ad reward flow above.
@@ -124,6 +173,7 @@ const I18N = {
     noRecent:'ဒီမှာ မကြာသေးခင်က လုပ်ဆောင်ချက်တွေ ပြပါမယ်။ ပထမဆုံး AI tool တစ်ခုကို စမ်းကြည့်ပါ။',
     daily:'Daily Credits', dailySub:'နေ့တိုင်း အခမဲ့ ရယူပါ',
     watchAd:'ကြော်ငြာကြည့်ပြီး Credits ယူပါ', watchAdSub:'ကြော်ငြာတစ်ခု အဆုံးထိကြည့်ရင် +3 Credits (တစ်နေ့ အများဆုံး 15)',
+    tadsWatchAd:'TADS ကြော်ငြာကြည့်ပြီး +3 credits ယူပါ',
     sponsored:'🔥 ဒီနေ့အတွက် အထူး Deals', sponsoredSub:'ကြော်ငြာ link ဖြစ်ပါတယ် (credit မရပါ)',
     adNoFill:'အခုချိန် ကြော်ငြာ မရှိသေးပါ။ နောက်မှ ပြန်စမ်းပါ။', adBusy:'ကြော်ငြာ ဖွင့်နေပါတယ်၊ ခဏစောင့်ပါ။',
     adError:'ကြော်ငြာ ဖွင့်မရပါ။ Telegram ထဲကနေ ပြန်ဖွင့်ပြီး စမ်းပါ။', adDone:'ကြော်ငြာကြည့်ပြီးပါပြီ', watchAdGet:'📺 ကြော်ငြာကြည့်ပြီး +3 ယူပါ', notEnough:'Credits မလောက်ပါ', shareResult:'📤 Share', invite:'သူငယ်ချင်းဖိတ်ရန်', topup:'Credits ဖြည့်ရန်', history:'History',
@@ -198,6 +248,7 @@ const I18N = {
     noRecent:'Your recent activity will appear here. Try your first AI tool.',
     daily:'Daily Credits', dailySub:'Claim free every day',
     watchAd:'Watch ad, earn Credits', watchAdSub:'Watch one ad to the end for +3 Credits (max 15/day)',
+    tadsWatchAd:'Watch TADS ad for +3 credits',
     sponsored:"🔥 Today's Special Deals", sponsoredSub:'Sponsored link (no credits)',
     adNoFill:'No ad right now. Try again later.', adBusy:'An ad is already open, please wait.',
     adError:'Ad could not be shown. Reopen inside Telegram and try again.', adDone:'Ad watched', watchAdGet:'📺 Watch ad for +3', notEnough:'Not enough credits', shareResult:'📤 Share', invite:'Invite friends', topup:'Top up credits', history:'History',
@@ -439,6 +490,7 @@ async function viewHome(v) {
       <button id="q-topup"><span class="qi qi-d">💳</span>${t('wallet')}</button>
     </div>
     ${watchAdCardHtml()}
+    ${tadsAdCardHtml()}
     ${sponsoredCardHtml()}
     ${feedbackCardHtml()}
     ${videoCardHtml()}
@@ -456,6 +508,7 @@ async function viewHome(v) {
   </div>`;
   bindTools(v);
   bindWatchAdButtons(v);
+  bindTadsAdButtons(v);
   bindSponsoredButtons(v);
   bindFeedbackButtons(v);
   bindVideoButtons(v);
