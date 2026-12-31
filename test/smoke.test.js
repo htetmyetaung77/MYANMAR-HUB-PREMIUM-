@@ -15,6 +15,10 @@ const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
 
 const BOT_TOKEN = '123456:test-bot-token';
+// QA-39 unit checks: load server.js in-process with no DB/token so only
+// the pure setup-decision/hash helpers run (spawnApp sets real test env).
+delete process.env.DATABASE_URL; delete process.env.BOT_TOKEN;
+const { botSetupDecision, botSetupHash } = require('../server.js');
 const ADMIN_ID = 111111;
 let failures = 0;
 const check = (name, cond, extra = '') => { console.log(`${cond ? '✅' : '❌'} ${name} ${extra}`); if (!cond) failures++; };
@@ -33,6 +37,26 @@ function makeInitData(user, startParam) {
 }
 
 async function main() {
+  // --- QA-39: bot-setup marker decision (cached / claimed / backoff) ---
+  const now0 = 1700000000000, H = 'hash-a';
+  check('QA-39 setup runs with no marker', botSetupDecision(null, H, now0).run === true);
+  check('QA-39 setup skipped while success marker fresh (<24h)',
+    botSetupDecision({ hash: H, at: now0 - 3600000, state: 'ok' }, H, now0).run === false);
+  check('QA-39 setup re-runs after 24h success TTL',
+    botSetupDecision({ hash: H, at: now0 - 25 * 3600000, state: 'ok' }, H, now0).run === true);
+  check('QA-39 setup re-runs immediately when payload hash changes',
+    botSetupDecision({ hash: H, at: now0, state: 'ok' }, 'hash-b', now0).run === true);
+  check('QA-39 setup skipped while another instance claim is fresh (<10m)',
+    botSetupDecision({ hash: H, at: now0 - 60000, state: 'running' }, H, now0).run === false);
+  check('QA-39 stale running claim is reclaimed (>10m)',
+    botSetupDecision({ hash: H, at: now0 - 11 * 60000, state: 'running' }, H, now0).run === true);
+  check('QA-39 failure backoff: no retry storm (<30m), retry after',
+    botSetupDecision({ hash: H, at: now0 - 60000, state: 'failed' }, H, now0).run === false
+    && botSetupDecision({ hash: H, at: now0 - 31 * 60000, state: 'failed' }, H, now0).run === true);
+  check('QA-39 setup hash ignores webhook secret value',
+    botSetupHash([['setWebhook', { url: 'https://x.example/api/telegram/webhook', secret_token: 'aaa' }]])
+    === botSetupHash([['setWebhook', { url: 'https://x.example/api/telegram/webhook', secret_token: 'bbb' }]]));
+
   // mock OpenAI-compatible provider; aiMode 'text-ok' simulates a retired
   // provider endpoint returning 200 text/plain "OK" instead of JSON
   let aiMode = 'json';
@@ -464,7 +488,7 @@ async function main() {
       && serverJs.includes("SCHEMA_MARKER_KEY = 'schema_ready_v1'")
       && serverJs.includes('timeBox(initDb(), DB_INIT_WAIT_MS')
       && serverJs.includes('connectionTimeoutMillis: 5000')
-      && serverJs.includes('AbortSignal.timeout(10000)'));
+      && serverJs.includes('AbortSignal.timeout(timeoutMs)') && serverJs.includes('timeoutMs = 10000'));
     const apiIndexJs = fs.readFileSync(path.join(__dirname, '..', 'api', 'index.js'), 'utf8');
     check('Cold-start: serverless entry non-blocking (no await initOnce on request path)',
       apiIndexJs.includes('initOnce(); // fire-and-forget') && !apiIndexJs.includes('await initOnce()'));
@@ -1400,6 +1424,13 @@ async function main() {
       && meClodMaint.data.user.balance === 410
       && clodCreates.length === clodCreatesBeforeMaint,
       `(status=${clodMaintBlocked.status} balance=${meClodMaint.data.user.balance})`);
+    // QA-39: despite 6 app spawns/restarts against the same DB, each bot
+    // setup method must have been called exactly once (DB marker cache).
+    await new Promise(r => setTimeout(r, 1000));
+    const setupCounts = Object.fromEntries(['setWebhook', 'setChatMenuButton', 'setMyCommands',
+      'setMyDescription', 'setMyShortDescription'].map(m => [m, tgCalls.filter(c => c.method === m).length]));
+    check('QA-39 bot setup exactly once across all restarts (marker cached)',
+      Object.values(setupCounts).every(n => n === 1), JSON.stringify(setupCounts));
   } finally {
     if (app) app.kill();
     if (pgProc) pgProc.kill('SIGTERM');

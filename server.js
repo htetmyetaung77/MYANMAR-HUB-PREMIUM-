@@ -627,14 +627,14 @@ function webhookSecret() {
   if (!ENV.botToken) return '';
   return crypto.createHmac('sha256', ENV.botToken).update('myanmar-ai-hub-webhook').digest('hex');
 }
-async function telegramApi(method, payload, fetchImpl = fetch) {
+async function telegramApi(method, payload, fetchImpl = fetch, timeoutMs = 10000) {
   if (!ENV.botToken) return { ok: false, description: 'BOT_TOKEN not configured' };
   try {
     const r = await fetchImpl(`${ENV.telegramApiBase}/bot${ENV.botToken}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const data = await r.json().catch(() => ({}));
     return { ok: Boolean(data.ok), status: r.status, description: data.description, result: data.result };
@@ -2003,14 +2003,83 @@ async function requestHandler(req, res) {
 }
 const server = http.createServer(requestHandler);
 // ---------- Telegram bot self-setup ----------
-// The server already holds BOT_TOKEN (Render env), so on startup it
-// configures the bot itself via the Bot API: webhook (for /start feature
-// buttons), chat menu button (Mini App), and /start + /help commands —
-// no manual BotFather steps for the owner. Fire-and-forget: a Telegram
-// outage must never block or crash startup. Idempotent, so running it
-// on every boot (incl. free-plan wake-ups) is harmless.
+// The server already holds BOT_TOKEN, so it configures the bot itself via
+// the Bot API: webhook (for /start feature buttons), chat menu button
+// (Mini App), commands and descriptions — no manual BotFather steps.
+// QA-20261229-39: this used to run on EVERY serverless cold instance and
+// Telegram timeouts (setMyDescription etc.) filled the runtime error log.
+// Now a DB marker (admin_settings.bot_setup_v1 = {hash, at, state}) makes
+// setup run at most once per success TTL across all instances, or
+// immediately when the setup payload hash changes (URL/commands/text).
+// A short-lived 'running' claim (advisory-locked) stops concurrent cold
+// instances racing; failures back off instead of retry-storming.
+// Fire-and-forget: never blocks health/requests, failures are non-fatal
+// and logged once as a single summary line.
+const BOT_SETUP_MARKER_KEY = 'bot_setup_v1';
+const BOT_SETUP_SUCCESS_TTL_MS = 24 * 60 * 60 * 1000; // re-assert daily
+const BOT_SETUP_FAILURE_RETRY_MS = 30 * 60 * 1000; // no retry storm
+const BOT_SETUP_CLAIM_TTL_MS = 10 * 60 * 1000; // stale 'running' reclaim
+const BOT_SETUP_CALL_TIMEOUT_MS = 8000; // per Bot API call
+const BOT_SETUP_LOCK_KEYS = [20261229, 39];
 let lastBotSetup = null;
-async function ensureTelegramBotSetup(fetchImpl = fetch) {
+let botSetupInFlight = null;
+let botSetupMemoryMarker = null; // fallback when no DB is configured
+function botSetupHash(calls) {
+  // Hash the payloads with the webhook secret redacted: the marker proves
+  // "same setup" without storing anything derived from the secret itself.
+  const redacted = calls.map(([method, payload]) => [method,
+    method === 'setWebhook' ? { ...payload, secret_token: '[redacted]' } : payload]);
+  return crypto.createHash('sha256').update(JSON.stringify(redacted)).digest('hex').slice(0, 32);
+}
+function parseBotSetupMarker(value) {
+  try {
+    const o = JSON.parse(value);
+    if (o && typeof o.hash === 'string' && Number.isFinite(o.at) && typeof o.state === 'string') return o;
+  } catch { /* corrupt/legacy marker: treat as absent */ }
+  return null;
+}
+function botSetupDecision(marker, hash, now = Date.now()) {
+  if (!marker) return { run: true, reason: 'no-marker' };
+  if (marker.hash !== hash) return { run: true, reason: 'setup-changed' };
+  const age = now - marker.at;
+  if (marker.state === 'ok' && age < BOT_SETUP_SUCCESS_TTL_MS) return { run: false, reason: 'cached' };
+  if (marker.state === 'running' && age < BOT_SETUP_CLAIM_TTL_MS) return { run: false, reason: 'claimed' };
+  if (marker.state === 'failed' && age < BOT_SETUP_FAILURE_RETRY_MS) return { run: false, reason: 'failure-backoff' };
+  return { run: true, reason: 'stale' };
+}
+// Atomically decide + claim. With a DB, the advisory lock serializes cold
+// instances so exactly one wins; the Telegram calls themselves run AFTER
+// the transaction commits (no DB connection held during Bot API calls).
+// If the marker cannot be read/written, skip setup on this instance
+// (next cold start retries the claim) rather than storming Telegram.
+async function claimBotSetup(hash, now) {
+  if (!pool) {
+    const d = botSetupDecision(botSetupMemoryMarker, hash, now);
+    if (d.run) botSetupMemoryMarker = { hash, at: now, state: 'running' };
+    return d;
+  }
+  try {
+    await timeBox(initDb(), DB_INIT_WAIT_MS, new Error('DB init slow'));
+    return await tx(async client => {
+      await client.query('SELECT pg_advisory_xact_lock($1, $2)', BOT_SETUP_LOCK_KEYS);
+      const row = await one('SELECT value FROM admin_settings WHERE key=$1', [BOT_SETUP_MARKER_KEY], client);
+      const d = botSetupDecision(parseBotSetupMarker(row?.value), hash, now);
+      if (d.run) {
+        await setSetting(BOT_SETUP_MARKER_KEY, JSON.stringify({ hash, at: now, state: 'running' }), client);
+      }
+      return d;
+    });
+  } catch (e) {
+    return { run: false, reason: 'marker-unavailable', error: e.message };
+  }
+}
+async function finishBotSetupMarker(hash, ok, now) {
+  const marker = { hash, at: now, state: ok ? 'ok' : 'failed' };
+  botSetupMemoryMarker = marker;
+  if (!pool) return;
+  try { await setSetting(BOT_SETUP_MARKER_KEY, JSON.stringify(marker)); } catch { /* claim TTL reclaims */ }
+}
+async function runTelegramBotSetup(fetchImpl) {
   const url = effectiveWebappUrl();
   if (!ENV.botToken || !/^https:\/\//i.test(url)) return { skipped: true };
   const calls = [
@@ -2036,30 +2105,50 @@ async function ensureTelegramBotSetup(fetchImpl = fetch) {
     ].join('\n') }],
     ['setMyShortDescription', { short_description: '🇲🇲 AI Tools ၁၀ မျိုး — Caption, Script, Marketing, Translator ကို မြန်မာလို လွယ်ကူစွာ ဖန်တီးနိုင်သော Premium AI App ✨' }],
   ];
+  const hash = botSetupHash(calls);
+  const claim = await claimBotSetup(hash, Date.now());
+  if (!claim.run) {
+    lastBotSetup = { at: new Date().toISOString(), skipped: true, reason: claim.reason, results: null };
+    if (claim.reason === 'marker-unavailable') {
+      console.error(`Telegram bot setup skipped (marker unavailable): ${claim.error}`);
+    }
+    return { skipped: true, reason: claim.reason };
+  }
   const results = {};
-  // Parallel: 5 sequential Bot API calls used to add seconds to every cold
-  // start. setWebhook keeps its transient-failure retry.
+  // Parallel with a per-call timeout; only setWebhook (the one that must
+  // be right for /start) gets a single retry. Profile setters never retry.
   await Promise.all(calls.map(async ([method, payload]) => {
-    let r = await telegramApi(method, payload, fetchImpl);
-    for (let attempt = 0; method === 'setWebhook' && !r.ok && attempt < 3; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
-      r = await telegramApi(method, payload, fetchImpl);
+    let r = await telegramApi(method, payload, fetchImpl, BOT_SETUP_CALL_TIMEOUT_MS);
+    if (method === 'setWebhook' && !r.ok) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      r = await telegramApi(method, payload, fetchImpl, BOT_SETUP_CALL_TIMEOUT_MS);
     }
     results[method] = r.ok;
     if (!r.ok) results[method + 'Error'] = String(r.description || r.status || 'unknown').slice(0, 200);
-    if (r.ok) console.log(`Telegram ${method} ok`);
-    else console.error(`Telegram ${method} failed:`, r.description || r.status);
   }));
+  const failed = calls.map(([m]) => m).filter(m => !results[m]);
+  await finishBotSetupMarker(hash, failed.length === 0, Date.now());
   lastBotSetup = { at: new Date().toISOString(), results };
+  if (failed.length === 0) console.log('Telegram bot setup ok (cached 24h)');
+  else console.error(`Telegram bot setup partial failure (${failed.map(m => `${m}: ${results[m + 'Error']}`).join('; ')}); retry after 30m`);
   return results;
+}
+function ensureTelegramBotSetup(fetchImpl = fetch) {
+  // One in-flight setup per instance; concurrent callers share it.
+  if (!botSetupInFlight) {
+    botSetupInFlight = runTelegramBotSetup(fetchImpl)
+      .catch((e) => { console.error('Telegram bot setup failed:', e.message); return { skipped: true, reason: 'error' }; })
+      .finally(() => { botSetupInFlight = null; });
+  }
+  return botSetupInFlight;
 }
 const ensureTelegramMenuButton = ensureTelegramBotSetup; // backwards-compatible alias
 if (require.main === module) {
   server.listen(ENV.port, () => console.log(`MYANMAR AI HUB running on http://localhost:${ENV.port} (devAuth=${ENV.allowDevAuth})`));
   initDb();
   ensureTelegramBotSetup();
-  // Self-heal: re-assert webhook periodically in case it was cleared or
-  // startup setup hit a transient Telegram/network failure.
+  // Self-heal check: the DB marker makes this a cheap no-op unless the
+  // setup changed, the 24h cache expired, or a failure backoff elapsed.
   setInterval(() => { ensureTelegramBotSetup().catch(() => {}); }, 30 * 60 * 1000).unref();
 }
-module.exports = { server, requestHandler, pool, initDb, verifyTelegramInitData, ensureTelegramMenuButton, ensureTelegramBotSetup };
+module.exports = { server, requestHandler, pool, initDb, verifyTelegramInitData, ensureTelegramMenuButton, ensureTelegramBotSetup, botSetupDecision, botSetupHash };

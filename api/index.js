@@ -5,8 +5,9 @@
    - DB init + Telegram bot setup (setWebhook/menu/commands) start once
      per cold start in the background (non-blocking); DB routes are
      time-boxed fail-open inside server.js.
-   - No setInterval here: the 30-min re-assert loop stays Render-only;
-     on Vercel the setup re-runs on every cold start instead.
+   - No setInterval here: the 30-min re-assert loop stays Render-only.
+     QA-39: bot setup is DB-marker cached (24h / payload-hash), so cold
+     starts normally skip the Telegram profile calls entirely.
    - AI Video background create-retry loops cannot outlive a frozen
      function instance; jobs stay queued in Postgres and the existing
      reconcile-on-poll path refunds/restarts them. VIDEO_MAINTENANCE_MODE
@@ -22,8 +23,8 @@ function initOnce() {
       // DB-backed routes via a time-boxed ensureDb (fail-open), and the
       // webhook time-boxes registration, so static/home/config/health
       // and /start never wait on bot setup or a slow DB init here.
-      // Setup is idempotent; if this instance freezes before it
-      // finishes, the next cold start retries it.
+      // Setup is marker-claimed; if this instance freezes mid-setup,
+      // the claim goes stale in 10m and a later cold start retries.
       await Promise.allSettled([
         initDb(),
         Promise.resolve().then(() => ensureTelegramBotSetup())
