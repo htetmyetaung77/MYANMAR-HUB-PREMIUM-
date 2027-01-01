@@ -1,6 +1,6 @@
 'use strict';
 const tg = window.Telegram?.WebApp;
-if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor('#05060f'); tg.setBackgroundColor('#05060f'); } catch {} }
+if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor('#05070d'); tg.setBackgroundColor('#05070d'); } catch {} }
 const haptic = (type = 'light') => { try { tg?.HapticFeedback?.impactOccurred(type); } catch {} };
 const hapticOk = () => { try { tg?.HapticFeedback?.notificationOccurred('success'); } catch {} };
 // ❄️ December winter snowfall (seasonal, auto-off outside December).
@@ -85,7 +85,7 @@ async function watchAd(btn) {
   } finally { watchingAd = false; if (btn) btn.disabled = false; }
 }
 const watchAdCardHtml = () => `
-  <button class="feedback-card" data-watch-ad>
+  <button class="feedback-card fb-watch" data-watch-ad>
     <span class="fb-icon">📺</span>
     <span class="fb-text"><b>${t('watchAd')}</b><small>${t('watchAdSub')}</small></span>
     <span class="arrow">›</span>
@@ -134,7 +134,7 @@ async function watchTadsAd(btn) {
   } finally { watchingTadsAd = false; if (btn) btn.disabled = false; }
 }
 const tadsAdCardHtml = () => `
-  <button class="feedback-card" data-tads-ad>
+  <button class="feedback-card fb-tads" data-tads-ad>
     <span class="fb-icon">🎁</span>
     <span class="fb-text"><b>${t('tadsWatchAd')}</b><small>${t('watchAdSub')}</small></span>
     <span class="arrow">›</span>
@@ -147,7 +147,7 @@ function bindTadsAdButtons(root) {
 // kept clearly separate from the MiniAds Watch Ad reward flow above.
 const SPONSORED_DEALS_URL = 'https://full-measure.org/4/90b63f6b594c090730ebeb45d617950a';
 const sponsoredCardHtml = () => `
-  <button class="feedback-card" data-sponsored-deals>
+  <button class="feedback-card fb-deals" data-sponsored-deals>
     <span class="fb-icon">🛍️</span>
     <span class="fb-text"><b>${t('sponsored')}</b><small>${t('sponsoredSub')}</small></span>
     <span class="arrow">›</span>
@@ -157,6 +157,19 @@ function bindSponsoredButtons(root) {
     haptic();
     if (tg?.openLink) tg.openLink(SPONSORED_DEALS_URL);
     else window.open(SPONSORED_DEALS_URL, '_blank', 'noopener');
+  });
+}
+const contactCardHtml = () => `
+  <button class="feedback-card fb-contact" data-contact-admin>
+    <span class="fb-icon">👤</span>
+    <span class="fb-text"><b>${t('contactAdmin')}</b><small>${t('contactAdminSub')}</small></span>
+    <span class="arrow">›</span>
+  </button>`;
+function bindContactButtons(root) {
+  root.querySelectorAll('[data-contact-admin]').forEach(b => b.onclick = () => {
+    haptic();
+    if (tg?.openTelegramLink) tg.openTelegramLink('https://t.me/player00h');
+    else window.open('https://t.me/player00h', '_blank', 'noopener');
   });
 }
 function shareToTelegram(text, url) {
@@ -241,7 +254,14 @@ const I18N = {
     audioBadFile:'MP3 / WAV / M4A / OGG / WebM audio ဖိုင်ပဲ ရွေးပေးပါ။',
     audioDecodeFail:'ဒီဖိုင်ကို ဖွင့်မရပါ။ တခြား audio ဖိုင် စမ်းကြည့်ပါ။ Credits မဖြတ်ပါ။',
     audioFailedRefund:'❌ အသံ ပြင်မရပါ။ Credits ပြန်အမ်းပြီးပါပြီ။',
-    audioMicDenied:'Mic သုံးခွင့် မရပါ။ Telegram / browser settings မှာ microphone permission ဖွင့်ပြီး ထပ်စမ်းပါ၊ ဒါမှမဟုတ် audio ဖိုင် upload လုပ်ပါ။' },
+    audioMicDenied:'Mic သုံးခွင့် မရပါ။ Telegram / browser settings မှာ microphone permission ဖွင့်ပြီး ထပ်စမ်းပါ၊ ဒါမှမဟုတ် audio ဖိုင် upload လုပ်ပါ။',
+    heroTitle:'Unlock the AI tools', heroSub:'AI tool ၁၀ မျိုး — Caption, Script, Marketing ကို မြန်မာလို လွယ်ကူစွာ ဖန်တီးပါ',
+    tryNow:'စမ်းသုံးကြည့်မယ်', popular:'လူကြိုက်များ AI Tools', viewAll:'အားလုံးကြည့်ရန်',
+    freeCredits:'🎁 အခမဲ့ Credits ရယူရန်', contactAdmin:'👤 Admin ကို ဆက်သွယ်ရန်',
+    contactAdminSub:'@player00h — အကူအညီ လိုရင် message ပို့ပါ',
+    catCaption:'Caption', catScript:'Script', catMarketing:'Marketing', catTranslator:'ဘာသာပြန်', catIdeas:'Ideas',
+    toolsHeadline:'Experience AI the Myanmar Way', allTools:'AI Tools အားလုံး (10)',
+    videoShort:'AI Video', audioShort:'AI Audio Enhancer' },
   en: { home:'Home', tools:'AI Tools', referral:'Referral', wallet:'Wallet', profile:'Profile',
     hello:'Welcome back 👋', credits:'AI Credits', todayGen:'Generated today', todayUsed:'Credits used today',
     featured:'⭐ Featured AI Tools', seeAll:'See all', recent:'🕘 Recent Activity',
@@ -315,14 +335,21 @@ const I18N = {
     audioBadFile:'Please choose an MP3 / WAV / M4A / OGG / WebM audio file.',
     audioDecodeFail:'Could not decode this file. Try another audio file. No credits were charged.',
     audioFailedRefund:'❌ Audio enhancement failed. Your credits were refunded.',
-    audioMicDenied:'Microphone access was denied. Enable microphone permission in Telegram / browser settings and try again, or upload an audio file.' },
+    audioMicDenied:'Microphone access was denied. Enable microphone permission in Telegram / browser settings and try again, or upload an audio file.',
+    heroTitle:'Unlock the AI tools', heroSub:'All-in-one AI tools — captions, scripts & marketing, easy in Burmese',
+    tryNow:'Try Now', popular:'Popular AI tools', viewAll:'View All',
+    freeCredits:'🎁 Earn free credits', contactAdmin:'👤 Contact Admin',
+    contactAdminSub:'@player00h — message us for help',
+    catCaption:'Caption', catScript:'Script', catMarketing:'Marketing', catTranslator:'Translator', catIdeas:'Ideas',
+    toolsHeadline:'Experience AI the Myanmar Way', allTools:'All AI tools (10)',
+    videoShort:'AI Video', audioShort:'AI Audio Enhancer' },
 };
 const TOOL_COLORS = [
-  ['#3b82f6','#1d4ed8','rgba(59,130,246,.45)'],['#ec4899','#9333ea','rgba(236,72,153,.42)'],
+  ['#3b82f6','#1d4ed8','rgba(59,130,246,.45)'],['#f472b6','#db2777','rgba(244,114,182,.4)'],
   ['#f59e0b','#ea580c','rgba(245,158,11,.42)'],['#10b981','#047857','rgba(16,185,129,.4)'],
   ['#facc15','#f97316','rgba(250,204,21,.38)'],['#ef4444','#be123c','rgba(239,68,68,.4)'],
-  ['#06b6d4','#2563eb','rgba(6,182,212,.42)'],['#8b5cf6','#6d28d9','rgba(139,92,246,.45)'],
-  ['#22c55e','#15803d','rgba(34,197,94,.4)'],['#a855f7','#db2777','rgba(168,85,247,.45)'],
+  ['#06b6d4','#2563eb','rgba(6,182,212,.42)'],['#38bdf8','#0369a1','rgba(56,189,248,.42)'],
+  ['#22c55e','#15803d','rgba(34,197,94,.4)'],['#2dd4bf','#0f766e','rgba(45,212,191,.4)'],
 ];
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
@@ -456,8 +483,9 @@ function toolCard(tool, i) {
   const [c1,c2,glow] = TOOL_COLORS[i % TOOL_COLORS.length];
   const lang = state.user.language || 'my';
   return `<button class="tool" data-tool="${tool.id}" style="--c1:${c1};--c2:${c2};--glow:${glow};animation-delay:${i*0.045}s">
-    <div class="ti">${esc(tool.icon)}</div><h3>${esc(tool.name[lang] || tool.name.en)}</h3>
-    <p>${esc(tool.desc[lang] || tool.desc.en)}</p>
+    <div class="tool-top"><div class="ti">${esc(tool.icon)}</div>
+    <div style="flex:1;min-width:0"><h3>${esc(tool.name[lang] || tool.name.en)}</h3>
+    <p>${esc(tool.desc[lang] || tool.desc.en)}</p></div></div>
     <div class="meta"><span class="cost">${costLabel(tool.cost)}</span>${tool.premium && !isAdminUser() ? `<span class="premium-tag">${t('premium')}</span>` : ''}<span class="arrow">›</span></div>
   </button>`;
 }
@@ -471,17 +499,55 @@ async function viewHome(v) {
   const [me, tools] = await Promise.all([api('/api/me'), loadTools()]);
   state.me = me; state.user = me.user; renderChrome();
   const u = me.user;
+  const lang = state.user.language || 'my';
+  const byId = id => tools.find(x => x.id === id);
+  const scriptTool = byId('tiktok-script') || tools[0];
+  const cats = [['fb-caption','catCaption'],['tiktok-script','catScript'],['marketing','catMarketing'],
+    ['translator','catTranslator'],['content-ideas','catIdeas']].filter(([id]) => byId(id));
   v.innerHTML = `<div class="stagger">
     ${maintenanceNoticeHtml()}
-    <div class="hero">
-      <div class="hello">${t('hello')}</div>
-      <div class="name">${esc(u.firstName || 'Friend')}${u.lastName ? ' ' + esc(u.lastName) : ''}</div>
-      <span class="plan-chip ${u.plan.id==='pro'?'pro':''}">${u.plan.id==='pro'?'👑':u.plan.id==='basic'?'⭐':'🌱'} ${esc(u.plan.name)} PLAN</span>
-      <div class="hero-grid" style="margin-top:16px">
-        <div class="stat"><div class="v">🪙 ${u.balance}</div><div class="k">${t('credits')}</div></div>
-        <div class="stat"><div class="v">${me.today.generations}</div><div class="k">${t('todayGen')}</div></div>
-        <div class="stat"><div class="v">${me.today.creditsUsed}</div><div class="k">${t('todayUsed')}</div></div>
+    <div class="home-hero">
+      <div class="float-cards" aria-hidden="true">
+        <span class="float-card fc-a">✍️</span><span class="float-card fc-b">🎬</span>
+        <span class="float-card fc-c">🌐</span><span class="float-card fc-d">💡</span>
       </div>
+      <div class="hello">${t('hello')} ${esc(u.firstName || 'Friend')}${u.lastName ? ' ' + esc(u.lastName) : ''}</div>
+      <h1>${t('heroTitle')}</h1>
+      <p class="hero-sub">${t('heroSub')}</p>
+      <button class="try-now" id="hero-try">${t('tryNow')} ›</button>
+      <div class="hero-chips">
+        <span class="plan-chip ${u.plan.id==='pro'?'pro':''}">${u.plan.id==='pro'?'👑':u.plan.id==='basic'?'⭐':'🌱'} ${esc(u.plan.name)} PLAN</span>
+        <button class="credit-chip" id="hero-credits" aria-label="${t('credits')}">🪙 ${u.balance}</button>
+      </div>
+    </div>
+    <div class="feature-mosaic">
+      <button class="feat feat-big" data-open-video>
+        <span class="feat-badge">${videoMaintenance() ? '🛠' : t('premium')}</span>
+        <span class="play">${videoMaintenance() ? '🛠' : '▶'}</span>
+        <b>${t('videoShort')}</b>
+        <small>${videoMaintenance() ? t('videoMaintenance') : videoSubText()}</small>
+      </button>
+      <div class="feat-col">
+        <button class="feat feat-audio" data-open-audio>
+          <span class="feat-icon">🎙️</span>
+          <b>${t('audioShort')}</b>
+          <small>${t('audioSub')}</small>
+        </button>
+        ${scriptTool ? `<button class="feat feat-tool" data-tool="${scriptTool.id}">
+          <span class="feat-icon">${esc(scriptTool.icon)}</span>
+          <b>${esc(scriptTool.name[lang] || scriptTool.name.en)}</b>
+          <small>${esc(scriptTool.desc[lang] || scriptTool.desc.en)}</small>
+        </button>` : ''}
+      </div>
+    </div>
+    <div class="cat-row">${cats.map(([id, key]) =>
+      `<button class="cat-item" data-tool="${id}"><span class="ci">${esc(byId(id).icon)}</span>${t(key)}</button>`).join('')}</div>
+    <div class="section-head"><h2>${t('popular')}</h2><button id="see-all">${t('viewAll')}</button></div>
+    <div class="tools-grid">${tools.slice(0,4).map(toolCard).join('')}</div>
+    <div class="stats-row" style="margin-top:18px">
+      <div class="stat"><div class="v">🪙 ${u.balance}</div><div class="k">${t('credits')}</div></div>
+      <div class="stat"><div class="v">${me.today.generations}</div><div class="k">${t('todayGen')}</div></div>
+      <div class="stat"><div class="v">${me.today.creditsUsed}</div><div class="k">${t('todayUsed')}</div></div>
     </div>
     <div class="quick">
       <button id="q-daily"><span class="qi qi-a">🎁</span>${t('daily')}</button>
@@ -489,14 +555,11 @@ async function viewHome(v) {
       <button id="q-invite"><span class="qi qi-c">📨</span>${t('referral')}</button>
       <button id="q-topup"><span class="qi qi-d">💳</span>${t('wallet')}</button>
     </div>
+    <div class="section-head"><h2>${t('freeCredits')}</h2></div>
     ${watchAdCardHtml()}
     ${tadsAdCardHtml()}
     ${sponsoredCardHtml()}
     ${feedbackCardHtml()}
-    ${videoCardHtml()}
-    ${audioCardHtml()}
-    <div class="section-head"><h2>${t('featured')}</h2><button id="see-all">${t('seeAll')} ›</button></div>
-    <div class="tools-grid">${tools.slice(0,4).map(toolCard).join('')}</div>
     <div class="section-head"><h2>${t('recent')}</h2></div>
     <div class="card">${me.recent.length ? me.recent.map(r => {
       const tool = tools.find(x => x.id === r.tool_id);
@@ -504,6 +567,7 @@ async function viewHome(v) {
         <div class="rt"><b>${esc(tool?.name[state.user.language] || r.tool_id)}</b><span>${esc(r.input)}…</span></div>
         <span class="amt minus">-${r.credits_used} 🪙</span></div>`;
     }).join('') : `<div class="empty"><span class="ei">🌟</span>${t('noRecent')}</div>`}</div>
+    ${contactCardHtml()}
     ${creatorCredit()}
   </div>`;
   bindTools(v);
@@ -513,6 +577,9 @@ async function viewHome(v) {
   bindFeedbackButtons(v);
   bindVideoButtons(v);
   bindAudioButtons(v);
+  bindContactButtons(v);
+  $('#hero-try').onclick = () => go('tools');
+  $('#hero-credits').onclick = () => go('wallet');
   $('#see-all').onclick = () => go('tools');
   $('#q-tools').onclick = () => go('tools');
   $('#q-invite').onclick = () => go('referral');
@@ -2633,15 +2700,27 @@ function openAudioTool() {
 }
 async function viewTools(v) {
   const tools = await loadTools();
-  v.innerHTML = `<h1 class="page">${t('toolsTitle')}</h1><p class="sub">${t('toolsSub')}</p>
+  const lang = state.user.language || 'my';
+  v.innerHTML = `<div class="stagger">
+    <h1 class="page" style="font-size:29px;max-width:92%">${t('toolsHeadline')}</h1>
+    <p class="sub">${t('toolsSub')}</p>
     ${maintenanceNoticeHtml()}
     ${state.config && !state.config.aiConfigured ? `<div class="notice">⚙️ ${t('setupNeeded')}: AI_API_KEY</div>` : ''}
-    ${videoCardHtml()}
-    ${audioCardHtml()}
-    <div class="tools-grid" style="margin-top:14px">${tools.map(toolCard).join('')}</div>`;
+    <div class="duo-cards">
+      ${videoCardHtml()}
+      ${audioCardHtml()}
+    </div>
+    <div class="tool-chips">${tools.map(tool =>
+      `<button class="chip-tool" data-tool="${tool.id}"><span class="ci">${esc(tool.icon)}</span><span>${esc(tool.name[lang] || tool.name.en)}</span></button>`).join('')}</div>
+    <div class="section-head" style="margin-top:6px"><h2>${t('allTools')}</h2></div>
+    <div class="tools-grid">${tools.map(toolCard).join('')}</div>
+    ${contactCardHtml()}
+    ${creatorCredit()}
+  </div>`;
   bindTools(v);
   bindVideoButtons(v);
   bindAudioButtons(v);
+  bindContactButtons(v);
 }
 function openTool(toolId) {
   const tool = state.tools.find(x => x.id === toolId); if (!tool) return;
@@ -2893,7 +2972,7 @@ function aboutHelpHtml() {
     <div class="card pad">
       <div style="text-align:center;padding:6px 0 14px">
         <div style="font-size:34px">✦</div>
-        <div style="font-size:18px;font-weight:900">MYANMAR <span style="color:#a78bfa">AI HUB</span></div>
+        <div style="font-size:18px;font-weight:900">MYANMAR <span style="color:#38bdf8">AI HUB</span></div>
         <div style="color:var(--muted);font-size:13px;margin-top:3px">${t('version')} ${esc(state.config?.appVersion || '1.0.0')}</div>
         ${creatorCredit()}
       </div>
@@ -2933,6 +3012,7 @@ async function viewProfile(v) {
     </div>
     ${u.isAdmin ? `<button class="btn" id="open-admin" style="margin-top:16px">${t('admin')}</button>` : ''}
     ${feedbackCardHtml()}
+    ${contactCardHtml()}
     ${aboutHelpHtml()}
     <div class="section-head"><h2>🕘 ${t('myHistory')}</h2></div>
     <div class="card">${hist.history.length ? hist.history.map(h => `
@@ -2954,6 +3034,7 @@ async function viewProfile(v) {
     if (h) copyText(h.output);
   });
   bindFeedbackButtons(v);
+  bindContactButtons(v);
   const adminBtn = $('#open-admin');
   if (adminBtn) adminBtn.onclick = openAdmin;
 }
@@ -3206,7 +3287,7 @@ function showGate(title, sub, extra = '') {
     <div class="hero" style="text-align:center;padding:36px 24px">
       <div style="font-size:58px">✦</div>
       <div class="name" style="font-size:24px">MYANMAR AI HUB</div>
-      <p style="color:#c7d2fe;line-height:1.75;margin:0 0 18px"><b style="color:#fff">${esc(title)}</b><br>${esc(sub)}</p>
+      <p style="color:#cbd5e1;line-height:1.75;margin:0 0 18px"><b style="color:#fff">${esc(title)}</b><br>${esc(sub)}</p>
       ${extra}
       <div class="creator-credit" style="margin-top:20px">✨ Creator by HTET MYET AUNG</div>
     </div></div>`;
