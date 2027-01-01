@@ -1997,7 +1997,11 @@ async function requestHandler(req, res) {
   }
   try {
     const data = fs.readFileSync(file);
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    // Content-hashed minified assets (scripts/build-assets.js) never
+    // change at the same URL: cache immutably. HTML/source: revalidate.
+    const hashed = /^(app|styles)\.[0-9a-f]{10}\.min\.(js|css)$/.test(path.basename(file));
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+      'Cache-Control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache' });
     res.end(data);
   } catch { res.writeHead(404); res.end('Not found'); }
 }

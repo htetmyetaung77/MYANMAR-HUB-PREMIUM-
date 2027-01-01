@@ -60,15 +60,24 @@ function initSnow() {
   } catch {}
 }
 initSnow();
-// Mini Ads controller, created once at load (also starts panel auto ads).
+// Mini Ads controller. SDK script is deferred for fast first paint, so
+// init lazily: try now, again on window load (starts panel auto ads),
+// and on demand before showing a rewarded ad.
 let miniAd = null;
-try {
-  if (tg?.initData && window.MiniAds) miniAd = window.MiniAds.init({ blockId: 'mb-a54f70cf5c', botId: '8817350774' });
-} catch {}
+function initMiniAd() {
+  if (!miniAd) {
+    try {
+      if (tg?.initData && window.MiniAds) miniAd = window.MiniAds.init({ blockId: 'mb-a54f70cf5c', botId: '8817350774' });
+    } catch {}
+  }
+  return miniAd;
+}
+initMiniAd();
+window.addEventListener('load', initMiniAd);
 let watchingAd = false, sessionGenCount = 0;
 async function watchAd(btn) {
   if (watchingAd) return;
-  if (!miniAd) { toast(t('adError'), 'err'); return; }
+  if (!initMiniAd()) { toast(t('adError'), 'err'); return; }
   watchingAd = true; haptic();
   if (btn) btn.disabled = true;
   try {
@@ -2759,7 +2768,7 @@ function openTool(toolId) {
         idempotencyKey: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random() } });
       lastOutput = r.output; state.user.balance = r.balance; renderChrome(); hapticOk();
       sessionGenCount += 1;
-      if (miniAd && sessionGenCount % 3 === 0) { try { miniAd.show({ type: 'interstitial' }).catch(() => {}); } catch {} }
+      if (initMiniAd() && sessionGenCount % 3 === 0) { try { miniAd.show({ type: 'interstitial' }).catch(() => {}); } catch {} }
       sheet.querySelector('#tool-out').innerHTML = `
         <label class="fl">${t('result')} · 🪙 ${state.user.balance}</label>
         <div class="result">${esc(lastOutput)}</div>
@@ -3294,9 +3303,16 @@ function showGate(title, sub, extra = '') {
 }
 async function boot() {
   try {
-    state.config = await api('/api/config');
     const initData = tg?.initData || '';
     const startParam = tg?.initDataUnsafe?.start_param || new URLSearchParams(location.search).get('startapp') || '';
+    // Fast path (inside Telegram): config + auth in parallel instead of
+    // two sequential round trips before first paint.
+    const configPromise = api('/api/config');
+    const authPromise = initData
+      ? api('/api/auth/telegram', { method:'POST', body: { initData, startParam } })
+      : null;
+    if (authPromise) authPromise.catch(() => {}); // handled again at await below
+    state.config = await configPromise;
     let authBody = null;
     if (initData) authBody = { initData, startParam };
     else if (state.config.devAuth) {
@@ -3313,7 +3329,8 @@ async function boot() {
         bot ? `<a class="btn" style="text-decoration:none" href="https://t.me/${esc(bot)}">📨 @${esc(bot)}</a>` : '');
       return;
     }
-    const auth = await api('/api/auth/telegram', { method:'POST', body: authBody });
+    const auth = authPromise ? await authPromise
+      : await api('/api/auth/telegram', { method:'POST', body: authBody });
     state.token = auth.token; store.set('mah_token', auth.token);
     state.user = auth.user;
     document.documentElement.lang = auth.user.language || 'my';

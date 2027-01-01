@@ -470,6 +470,27 @@ async function main() {
     check('Config miniAds rules, no secret', cfgAds.data.miniAds?.blockId === 'mb-a54f70cf5c' && cfgAds.data.miniAds?.rewardCredits === 3 && cfgAds.data.miniAds?.dailyCapCredits === 15 && !JSON.stringify(cfgAds.data).includes('test-mads-secret'));
     const miniAdsIndexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
     check('MiniAds SDK script order', miniAdsIndexHtml.indexOf('telegram-web-app.js') < miniAdsIndexHtml.indexOf('app.miniempire.app/mads/sdk.js'));
+    // Speed: index must reference current content-hashed minified assets
+    // (run `npm run build:assets` after editing app.js/styles.css), SDKs
+    // deferred so they don't block first paint.
+    {
+      const crypto = require('crypto');
+      const pubDir = path.join(__dirname, '..', 'public');
+      const ref = (re) => (miniAdsIndexHtml.match(re) || [])[1];
+      const jsRef = ref(/\/(app\.[0-9a-f]{10}\.min\.js)/);
+      const cssRef = ref(/\/(styles\.[0-9a-f]{10}\.min\.css)/);
+      const hashOf = (f) => crypto.createHash('sha256').update(fs.readFileSync(path.join(pubDir, f))).digest('hex').slice(0, 10);
+      check('Hashed minified assets current + SDKs deferred (speed)',
+        !!jsRef && !!cssRef
+        && jsRef === `app.${hashOf(jsRef)}.min.js`
+        && cssRef === `styles.${hashOf(cssRef)}.min.css`
+        && fs.readFileSync(path.join(pubDir, jsRef), 'utf8').startsWith(`/*src:${hashOf('app.js')}*/`)
+        && fs.readFileSync(path.join(pubDir, cssRef), 'utf8').startsWith(`/*src:${hashOf('styles.css')}*/`)
+        && fs.statSync(path.join(pubDir, jsRef)).size < fs.statSync(path.join(pubDir, 'app.js')).size
+        && miniAdsIndexHtml.includes('defer src="https://telegram.org/js/telegram-web-app.js"')
+        && miniAdsIndexHtml.includes('defer src="https://app.miniempire.app/mads/sdk.js"')
+        && miniAdsIndexHtml.includes('defer src="https://w.tads.me/widget.js"'));
+    }
     const miniAdsAppJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
     check('MiniAds init + Watch ad UI', miniAdsAppJs.includes("blockId: 'mb-a54f70cf5c'") && miniAdsAppJs.includes("botId: '8817350774'") && miniAdsAppJs.includes('ကြော်ငြာကြည့်ပြီး Credits ယူပါ') && miniAdsAppJs.includes('+3 Credits') && miniAdsAppJs.includes('(+3)') && !miniAdsAppJs.includes('+2 Credits'));
     check('Adsterra Smartlink sponsored card (labelled, no-credit, external openLink)',
